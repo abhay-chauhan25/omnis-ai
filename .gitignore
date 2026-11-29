@@ -1,0 +1,14 @@
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.db
+*.sqlite
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+macos/.build/
+macos/build/
