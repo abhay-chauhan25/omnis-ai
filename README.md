@@ -8,6 +8,7 @@ OMNIS is built around one rule: **a model can only ask.** OMNIS on your Mac does
 
 **Always there**
 - Chat, in a small window (Control-Space) or a full dashboard
+- A panel at the MacBook's notch: rest the pointer there for your next event, reminders due today, what is playing, and a box to ask from. It also shows a voice conversation as it happens, and anything waiting for your click
 - Opening apps and projects by name
 - Calendar and Reminders: read, add and change, each change after a preview you confirm
 - A to-do list with priorities
@@ -29,6 +30,19 @@ OMNIS is built around one rule: **a model can only ask.** OMNIS on your Mac does
 | Location | For "near me" questions |
 | Mac controls | Volume, brightness, Wi-Fi, lock, and restart after you confirm |
 | Connections | Add your own shortcuts and tool servers (MCP) as tools |
+
+### The notch panel
+
+On a MacBook with a notch, OMNIS draws a small panel around it. It is an overlay drawn by OMNIS, not a change to the notch.
+
+- **Hover** to open it: your next event, reminders due or overdue, the song that is playing, and an ask box.
+- **During voice**, it shows what OMNIS is hearing and saying, so you can talk to it without the dashboard open.
+- **When something needs you**, such as a new event to confirm, it opens with the same buttons as the chat.
+- It appears only on the built-in screen, and stays away over full-screen apps.
+
+### The model on this Mac
+
+With the "Model on this Mac" add-on, OMNIS can answer with no internet, using a local model through Ollama. The model and its settings were chosen by benchmarking on an Apple silicon MacBook: how much it holds in mind at once, how long it stays loaded, when it may search, and how it is prompted. It takes over by itself when you are offline, and OMNIS says so.
 
 ## What you need
 
