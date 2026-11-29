@@ -10,6 +10,10 @@ public final class AuditLog: @unchecked Sendable {
         public var target: String?
         public var outcome: String
         public var detail: String?
+
+        public init(time: String, action: String, kind: String? = nil, target: String? = nil, outcome: String, detail: String? = nil) {
+            self.time = time; self.action = action; self.kind = kind; self.target = target; self.outcome = outcome; self.detail = detail
+        }
     }
 
     private let url: URL

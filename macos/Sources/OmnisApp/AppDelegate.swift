@@ -418,6 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentView = host
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Task { @MainActor in
+            chat.hideUsageForPicture()
             for name in ["welcome", "conversation"] {
                 if name == "conversation" { chat.openChat(long.id) }
                 try? await Task.sleep(nanoseconds: 700_000_000)
@@ -429,6 +430,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     print("drew \(name)")
                 }
             }
+            // The dashboard itself and the Connections page, from made-up data.
+            chat.hideUsageForPicture()
+            dashboard.loadSample()
+            // The whole to-do list is shown in the picture. The user's own choice is put back before leaving.
+            let minimised = dashboard.tasksMinimised
+            dashboard.tasksMinimised = false
+            defer { dashboard.tasksMinimised = minimised }
+            // Taller, so the left column's panels are all in view.
+            let tall = NSSize(width: 1360, height: 1180)
+            window.setContentSize(tall)
+            host.frame = NSRect(origin: .zero, size: tall)
+            for name in ["dashboard", "connections"] {
+                dashboard.showChat = false
+                dashboard.showConnections = name == "connections"
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                host.layoutSubtreeIfNeeded()
+                guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                if let png = bitmap.representation(using: .png, properties: [:]) {
+                    try? png.write(to: folder.appendingPathComponent("\(name).png"))
+                    print("drew \(name)")
+                }
+            }
+            dashboard.tasksMinimised = minimised
             store.deleteAll()
             memory.removeAll()
             exit(0)

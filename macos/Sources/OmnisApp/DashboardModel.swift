@@ -128,7 +128,79 @@ final class DashboardModel: ObservableObject {
         }
     }
 
+    /// True while the dashboard shows made-up sample data for a picture. Nothing real is read then.
+    private var showingSample = false
+
+    /// Fills the dashboard with made-up data, for pictures. Nothing here is the user's.
+    func loadSample() {
+        showingSample = true
+        let day = Calendar.current.startOfDay(for: Date())
+        now = day.addingTimeInterval(9 * 3600 + 12 * 60)
+        func at(_ hour: Int, _ minute: Int) -> Date { day.addingTimeInterval(Double(hour * 3600 + minute * 60)) }
+        calendarAllowed = true
+        agenda = [
+            DashboardData.AgendaRow(id: "1", time: "10:00", title: "Algorithms lecture", calendar: "Classes", start: at(10, 0), isNext: true),
+            DashboardData.AgendaRow(id: "2", time: "13:30", title: "Project stand-up", calendar: "Work", start: at(13, 30), isNext: false),
+            DashboardData.AgendaRow(id: "3", time: "16:00", title: "Gym with Sam", calendar: "Home", start: at(16, 0), isNext: false),
+            DashboardData.AgendaRow(id: "4", time: "19:30", title: "Dinner at Lucia\u{2019}s", calendar: "Home", start: at(19, 30), isNext: false),
+        ]
+        tomorrowLine = "Tomorrow: 3 events, the first at 09:00"
+        func task(_ text: String, _ priority: TaskPriority, _ offset: Double, done: Bool = false, star: Bool = false) -> TaskItem {
+            TaskItem(text: text, done: done, highlighted: star, added: day.addingTimeInterval(offset), finished: done ? now : nil, priority: priority)
+        }
+        tasks = [
+            task("Submit the lab report", .critical, 1, star: true), task("Prepare slides for Thursday", .high, 2),
+            task("Review lecture notes before the exam", .high, 3), task("Book the dentist", .medium, 4),
+            task("Renew the parking permit", .medium, 5), task("Tidy the downloads folder", .low, 6),
+            task("Look into a standing desk", .optional, 7), task("Reply to the landlord", .medium, 8, done: true),
+        ]
+        var digest = MailDigest()
+        digest.checked = now
+        digest.more = 3
+        digest.items = [
+            MailDigest.Item(id: "a", sender: "Priya Raman", when: "08:41", summary: "Asks whether Thursday at 3 works for the design review, and wants an answer today.", replySoon: true),
+            MailDigest.Item(id: "b", sender: "Registrar\u{2019}s Office", when: "07:15", summary: "Registration for next term opens on the 8th; an advising hold must be cleared first.", replySoon: false),
+            MailDigest.Item(id: "c", sender: "Library", when: "Yesterday", summary: "A book you borrowed is due back on Friday.", replySoon: false),
+        ]
+        mail = digest
+        func app(_ name: String, _ path: String) -> RegistryEntry { RegistryEntry(kind: .app, name: name, url: URL(fileURLWithPath: path)) }
+        tiles = [app("Safari", "/Applications/Safari.app"), app("Calendar", "/System/Applications/Calendar.app"), app("Notes", "/System/Applications/Notes.app"),
+                 app("Music", "/System/Applications/Music.app"), app("Mail", "/System/Applications/Mail.app"), app("Reminders", "/System/Applications/Reminders.app")]
+        projects = ["atlas", "field-notes", "weather-station"].map { RegistryEntry(kind: .project, name: $0, url: URL(fileURLWithPath: "/Users/you/projects/\($0)")) }
+        sessions = []
+        claudeStats = nil
+        claudeSessionOpen = true
+        memory = MemoryUsage(usedBytes: 13_400_000_000, totalBytes: 24_000_000_000, swapUsedBytes: 0, swapTotalBytes: 0, pressure: .normal)
+        energy = [EnergyUse.Item(name: "Safari", impact: 12.4), EnergyUse.Item(name: "Music", impact: 3.1), EnergyUse.Item(name: "OMNIS", impact: 1.2)]
+        energyToday = EnergyLedger.Day(joules: 412, answers: 9)
+        filesFolder = "/Users/you/Documents/Coursework"
+        notesToday = 2
+        // A made-up week of use, so the panels have something to count.
+        let stamp = ISO8601DateFormatter()
+        func record(_ action: String, _ detail: String? = nil, target: String? = nil, minutesAgo: Double) -> AuditLog.Record {
+            AuditLog.Record(time: stamp.string(from: Date().addingTimeInterval(-minutesAgo * 60)), action: action, kind: nil, target: target, outcome: "ok", detail: detail)
+        }
+        var records = (0..<23).map { record("ask", "model claude-haiku-5-5, route claude", minutesAgo: Double($0) * 400 + 30) }
+        records += (0..<6).map { record("web_search", "5 results", minutesAgo: Double($0) * 900 + 200) }
+        records += [record("service", "Checked the weather", minutesAgo: 55), record("service", "Checked where you are", minutesAgo: 1_500), record("messages_change", minutesAgo: 2_000)]
+        var settings = Outbound.Settings()
+        settings.webSearch = true
+        settings.spotifyConnected = true
+        settings.gitHub = true
+        outbound = Outbound.rows(settings, records: records)
+        let recent = [record("launch", target: "Safari", minutesAgo: 4), record("ask", "route claude", minutesAgo: 9), record("calendar_read", "today", minutesAgo: 22),
+                      record("web_search", "5 results", minutesAgo: 41), record("note", minutesAgo: 95), record("calendar_change", "create_event", minutesAgo: 180)]
+        activity = DashboardData.activity(from: recent.reversed())
+        connections = [ShortcutConnection(shortcut: "Desk Lamp", purpose: "Turns the desk lamp on or off", input: "on or off"),
+                       ShortcutConnection(shortcut: "Bus Times", purpose: "Says when the next bus leaves from the stop outside", confirms: false, readsResult: true)]
+        shortcutNames = ["Bus Times", "Desk Lamp", "Morning Playlist", "Start Focus"]
+        servers = [ToolServer(name: "Time", command: "/opt/homebrew/bin/uvx", arguments: ["mcp-server-time==2026.11.27"], tools: [
+            ServerTool(name: "get_current_time", purpose: "Get the current time in a given time zone.", readOnly: true, runsAtOnce: true),
+            ServerTool(name: "convert_time", purpose: "Convert a time from one time zone to another.", readOnly: true, runsAtOnce: true)])]
+    }
+
     func refresh() {
+        guard !showingSample else { return }
         now = Date()
         claudeSessionOpen = claude?.isSessionOpen ?? false
         notesToday = notes.countToday()
@@ -207,6 +279,11 @@ final class DashboardModel: ObservableObject {
     var connectionStore: ConnectionStore?
 
     func loadConnections() {
+        guard !showingSample else { return }
+        loadConnectionsNow()
+    }
+
+    private func loadConnectionsNow() {
         connections = connectionStore?.all() ?? []
         Task { [weak self] in
             let names = await ConnectionStore.shortcutNames()
@@ -252,7 +329,7 @@ final class DashboardModel: ObservableObject {
     var serverStore: ToolServerStore?
     var serverRunner: ToolServerRunner?
 
-    func loadServers() { servers = serverStore?.all() ?? [] }
+    func loadServers() { if !showingSample { servers = serverStore?.all() ?? [] } }
 
     private func serversChanged() {
         loadServers()

@@ -2,7 +2,9 @@
 
 A personal assistant for your Mac. It opens your apps and projects, answers questions with Claude, works with your calendar, reminders, mail and notes, and can talk. It runs on your Mac, on your own accounts.
 
-![The chat view in the OMNIS dashboard: a list of saved chats beside a conversation, with a reminder waiting to be confirmed](docs/images/chat.png)
+![The OMNIS dashboard: today's events, a to-do list with priorities, mail summaries, an ask box, apps to launch, and panels showing what the Mac is doing and what leaves it](docs/images/dashboard.png)
+
+*Every picture on this page is drawn from made-up sample data.*
 
 OMNIS is built around one rule: **a model can only ask.** OMNIS on your Mac does the work, and anything that changes or sends something waits for your click.
 
@@ -32,6 +34,18 @@ OMNIS is built around one rule: **a model can only ask.** OMNIS on your Mac does
 | Location | For "near me" questions |
 | Mac controls | Volume, brightness, Wi-Fi, lock, and restart after you confirm |
 | Connections | Add your own shortcuts and tool servers (MCP) as tools |
+
+### Chat
+
+![The chat view: saved chats on the left, a conversation on the right, with a reminder that was confirmed](docs/images/chat.png)
+
+Chats are saved on your Mac and can be searched, pinned and renamed. Each answer says which model wrote it.
+
+### Connections
+
+![The Connections page: two of the user's own shortcuts added as tools, a form to add another, and the list of what is built in](docs/images/connections.png)
+
+Add one of your own shortcuts, or a tool server, as something Claude can use, without changing OMNIS. Each one asks before it runs unless you say otherwise.
 
 ### The notch panel
 

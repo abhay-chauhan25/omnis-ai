@@ -478,6 +478,9 @@ final class ChatModel: ObservableObject {
     /// file or the calendar in a chat keeps its contents out of searches.
     var webBlockedByFile: Bool { usesLocal && (conversation.hasPersonalData || !pendingAttachments.isEmpty) }
     /// "5h 8% · 7d 2%", shown while Claude is in use.
+    /// For pictures drawn from made-up data: the user's own usage figures are not shown.
+    func hideUsageForPicture() { usage = UsageWindows() }
+
     var usageLabel: String? { usesLocal ? nil : usage.label() }
     /// True when usage is within ten points of where ordinary chats stop.
     var usageIsHigh: Bool {

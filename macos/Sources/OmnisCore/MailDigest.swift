@@ -12,6 +12,10 @@ public struct MailDigest: Equatable, Sendable {
         public let when: String
         public let summary: String
         public let replySoon: Bool
+
+        public init(id: String, sender: String, when: String, summary: String, replySoon: Bool) {
+            self.id = id; self.sender = sender; self.when = when; self.summary = summary; self.replySoon = replySoon
+        }
     }
 
     public var items: [Item] = []

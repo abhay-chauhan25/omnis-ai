@@ -80,6 +80,11 @@ public enum EnergyUse {
         /// The energy impact figure. Higher drains the battery faster.
         public let impact: Double
         public var id: String { name }
+
+        public init(name: String, impact: Double) {
+            self.name = name
+            self.impact = impact
+        }
     }
 
     /// Reads the second sample of `top`'s power listing: the first has no figures yet.
