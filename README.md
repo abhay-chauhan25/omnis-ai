@@ -2,6 +2,8 @@
 
 A personal assistant for your Mac. It opens your apps and projects, answers questions with Claude, works with your calendar, reminders, mail and notes, and can talk. It runs on your Mac, on your own accounts.
 
+![The chat view in the OMNIS dashboard: a list of saved chats beside a conversation, with a reminder waiting to be confirmed](docs/images/chat.png)
+
 OMNIS is built around one rule: **a model can only ask.** OMNIS on your Mac does the work, and anything that changes or sends something waits for your click.
 
 ## What it does
@@ -39,6 +41,8 @@ On a MacBook with a notch, OMNIS draws a small panel around it. It is an overlay
 - **During voice**, it shows what OMNIS is hearing and saying, so you can talk to it without the dashboard open.
 - **When something needs you**, such as a new event to confirm, it opens with the same buttons as the chat.
 - It appears only on the built-in screen, and stays away over full-screen apps.
+
+![The notch panel during a voice conversation](docs/images/notch-voice.png)
 
 ### The model on this Mac
 
