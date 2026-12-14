@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// A panel that can take typing without making OMNIS the active app, so the
@@ -22,6 +23,11 @@ final class ChatWindowController: NSObject, NSWindowDelegate {
     private static let defaultSize = NSSize(width: 430, height: 620)
     private static let minimumSize = NSSize(width: 360, height: 440)
     private static let frameKey = "OMNISChatWindowFrame"
+    /// The size of the window when it holds a conversation. Before anything is asked it is only as tall as the ask box.
+    private var fullSize = defaultSize
+    private var compact = true
+    private var compactHeight: CGFloat = 104
+    private var watching: AnyCancellable?
 
     init(model: ChatModel) {
         self.model = model
@@ -45,9 +51,39 @@ final class ChatWindowController: NSObject, NSWindowDelegate {
         panel.minSize = Self.minimumSize
         panel.setAccessibilityTitle("OMNIS")
         panel.contentView = NSHostingView(rootView: ChatView(model: model, onClose: { [weak self] in self?.hide() },
-                                                                    onExpand: { [weak self] in self?.onExpand?() }))
+                                                                    onExpand: { [weak self] in self?.onExpand?() },
+                                                                    onCompactHeight: { [weak self] height in
+                                                                        guard let self, abs(height - self.compactHeight) > 0.5 else { return }
+                                                                        self.compactHeight = height
+                                                                        if self.compact { self.fit() }
+                                                                    }))
         panel.delegate = self
-        panel.setFrame(Self.startingFrame(), display: false)
+        let start = Self.startingFrame()
+        fullSize = start.size
+        compact = model.conversation.isEmpty
+        panel.setFrame(start, display: false)
+        fit()
+        // Small until something is asked, full size while there is a conversation, small again for a new chat.
+        watching = model.$conversation.map(\.isEmpty).removeDuplicates().sink { [weak self] empty in
+            guard let self, self.compact != empty else { return }
+            self.compact = empty
+            self.fit()
+        }
+    }
+
+    /// Gives the window the height it should have now. Its bottom edge stays where it is, so the ask box
+    /// does not move: the conversation opens out above it.
+    private func fit() {
+        let height = compact ? compactHeight.rounded(.up) : fullSize.height
+        // Small, the height is the ask box's own, so only the width can be dragged.
+        panel.minSize = compact ? NSSize(width: Self.minimumSize.width, height: height) : Self.minimumSize
+        panel.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: compact ? height : CGFloat.greatestFiniteMagnitude)
+        var frame = NSRect(x: panel.frame.minX, y: panel.frame.minY, width: panel.frame.width, height: height)
+        // Opened out near the top of the screen, it moves down far enough to stay on it.
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame, frame.maxY > visible.maxY, frame.height <= visible.height {
+            frame.origin.y = visible.maxY - frame.height
+        }
+        if frame != panel.frame { panel.setFrame(frame, display: true) }
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -98,10 +134,14 @@ final class ChatWindowController: NSObject, NSWindowDelegate {
     // MARK: Position
 
     func windowDidMove(_ notification: Notification) { saveFrame() }
-    func windowDidEndLiveResize(_ notification: Notification) { saveFrame() }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        fullSize = NSSize(width: panel.frame.width, height: compact ? fullSize.height : panel.frame.height)
+        saveFrame()
+    }
 
+    /// Kept at its full size, from the same bottom-left corner, whichever size it is showing at.
     private func saveFrame() {
-        UserDefaults.standard.set(NSStringFromRect(panel.frame), forKey: Self.frameKey)
+        UserDefaults.standard.set(NSStringFromRect(NSRect(origin: panel.frame.origin, size: fullSize)), forKey: Self.frameKey)
     }
 
     /// Where you last left it, if that is still on a connected screen; otherwise the centre.
@@ -119,7 +159,7 @@ final class ChatWindowController: NSObject, NSWindowDelegate {
     private static func isReachable(_ frame: NSRect) -> Bool {
         NSScreen.screens.contains {
             let overlap = $0.visibleFrame.intersection(frame)
-            return overlap.width >= 120 && overlap.height >= 120
+            return overlap.width >= 120 && overlap.height >= min(120, frame.height)
         }
     }
 

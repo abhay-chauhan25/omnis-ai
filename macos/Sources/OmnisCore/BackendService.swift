@@ -136,6 +136,8 @@ public final class BackendService: @unchecked Sendable {
     private var starts = 0
     private var diagnostic = ""
     private var greeted = false
+    /// Requests for meanings, waiting for their numbers.
+    private var embedWaiters: [String: CheckedContinuation<[[Float]], Error>] = [:]
 
     private let webSearch: (any WebSearching)?
     private let tools: CalendarTools
@@ -213,6 +215,33 @@ public final class BackendService: @unchecked Sendable {
                                            calendarWrite: calendarWrite,
                                            deletes: calendarWrite ? deletes : .none, continuation: continuation)
                 self.send(id)
+            }
+        }
+    }
+
+    /// Numbers standing for the meaning of each text, from the small embedding model on this Mac,
+    /// in the same order as the texts. `query` is true for a question being searched with.
+    /// Starts the backend if it is not running.
+    public func embed(_ texts: [String], query: Bool) async throws -> [[Float]] {
+        guard !texts.isEmpty else { return [] }
+        let id = UUID().uuidString
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[[Float]], Error>) in
+                queue.async {
+                    self.embedWaiters[id] = continuation
+                    do {
+                        try self.ensureRunning()
+                        try self.write(.embed(id: id, texts: texts, query: query))
+                    } catch {
+                        self.embedWaiters.removeValue(forKey: id)?.resume(throwing: (error as? BackendError) ?? BackendError.serviceStopped)
+                    }
+                }
+            }
+        } onCancel: {
+            queue.async {
+                guard let waiter = self.embedWaiters.removeValue(forKey: id) else { return }
+                waiter.resume(throwing: CancellationError())
+                try? self.write(.cancel(id: id))
             }
         }
     }
@@ -387,6 +416,8 @@ public final class BackendService: @unchecked Sendable {
             if version != BackendProtocol.version {
                 failAll(BackendError.protocolViolation("backend speaks protocol \(version)"))
             }
+        case .embeddings(let id, _, let vectors):
+            embedWaiters.removeValue(forKey: id)?.resume(returning: vectors)
         case .answerChunk(let id, let text):
             guard pending[id] != nil else { return }
             pending[id]?.receivedAny = true
@@ -406,7 +437,9 @@ public final class BackendService: @unchecked Sendable {
                 code: String(code.prefix(64)),
                 message: String(message.prefix(Self.maxDisplayLength))
             )
-            if let id {
+            if let id, let waiter = embedWaiters.removeValue(forKey: id) {
+                waiter.resume(throwing: error)
+            } else if let id {
                 finish(id, throwing: error)
             } else {
                 // The backend could not tie the problem to a request, so no
@@ -586,6 +619,11 @@ public final class BackendService: @unchecked Sendable {
         input = nil
         buffer.removeAll()
 
+        // A request for meanings is not sent again: whoever asked falls back to matching words.
+        let waiters = embedWaiters
+        embedWaiters.removeAll()
+        for waiter in waiters.values { waiter.resume(throwing: BackendError.serviceStopped) }
+
         // A request that had not produced anything yet is safe to send again
         // once: this covers the backend going idle just as a question arrives.
         var retry: [String] = []
@@ -606,6 +644,9 @@ public final class BackendService: @unchecked Sendable {
     }
 
     private func failAll(_ error: Error) {
+        let waiters = embedWaiters
+        embedWaiters.removeAll()
+        for waiter in waiters.values { waiter.resume(throwing: error) }
         let all = pending
         pending.removeAll()
         for request in all.values { request.continuation.finish(throwing: error) }

@@ -395,11 +395,16 @@ public enum VoicePending: Equatable, Sendable {
 /// Which previews a spoken "yes" may confirm, as the user chose: adding a
 /// reminder or an event, and sending a message. Everything else needs a click.
 public enum VoiceConfirm {
-    public static let spokenKinds: Set<String> = ["add_reminder", "create_event", "send_message"]
+    public static let spokenKinds: Set<String> = ["add_reminder", "create_event", "send_message", "project_prompt"]
 
     /// What is read out before asking, so the user hears exactly what a yes would do.
     public static func summary(of action: ActionProposal) -> String? {
         guard spokenKinds.contains(action.kind), action.state == .waiting else { return nil }
+        if action.kind == "project_prompt" {
+            // Read back in full, so the user hears exactly what Claude Code will be told.
+            let tab = action.payload["title"].map { ", the session \($0)," } ?? ""
+            return "To Claude Code in \(action.payload["project"] ?? action.title)\(tab) the prompt: \(action.payload["prompt"] ?? "")."
+        }
         if action.kind == "send_message" {
             let words = action.payload["text"] ?? ""
             return "A message \(action.title.prefix(1).lowercased() + action.title.dropFirst()), saying: \(words)."

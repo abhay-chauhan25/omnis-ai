@@ -87,8 +87,11 @@ if has local; then
     if command -v ollama >/dev/null; then
         if ollama list 2>/dev/null | grep -q "gemma4:12b"; then note "The model is already here."
         elif [ "$mode" != ask ] || yes_no "Download the model now (7.7 GB)?" y; then ollama pull gemma4:12b; fi
+        # Finds remembered things by meaning. Without it, memory matches words only.
+        if ollama list 2>/dev/null | grep -q "qwen3-embedding:0.6b"; then note "The memory search model is already here."
+        elif [ "$mode" != ask ] || yes_no "Download the memory search model now (0.6 GB)?" y; then ollama pull qwen3-embedding:0.6b; fi
     else
-        note "Install Ollama from https://ollama.com, then run: ollama pull gemma4:12b"
+        note "Install Ollama from https://ollama.com, then run: ollama pull gemma4:12b && ollama pull qwen3-embedding:0.6b"
     fi
 fi
 

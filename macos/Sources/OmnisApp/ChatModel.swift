@@ -34,6 +34,11 @@ final class ChatModel: ObservableObject {
     }
     /// What OMNIS has been asked to remember.
     @Published private(set) var memoryFacts: [MemoryFact] = []
+    /// Notes Claude proposed from what is remembered, waiting in the vault's OMNIS/Proposed folder.
+    @Published private(set) var proposedNotes = 0
+    @Published private(set) var organising = false
+    /// True when what is remembered is the note in the user's vault.
+    var memoryInVault: Bool { memory?.isInVault ?? false }
     /// How many days a chat is kept after it was last used. Zero keeps chats until they are deleted.
     @Published var retentionDays: Int = ChatModel.savedRetention() {
         didSet {
@@ -65,8 +70,28 @@ final class ChatModel: ObservableObject {
     @Published var effortChoice: EffortChoice = .auto
     /// "Off the grid": everything is answered by the model on this Mac.
     @Published var offGrid = false {
-        // Switching back to Claude also ends a chat's own move to this Mac.
-        didSet { if !offGrid { chatLocal = false } }
+        // Switching back to Claude also ends a chat's own move to this Mac; going off the grid ends ChatGPT too.
+        didSet {
+            if !offGrid { chatLocal = false }
+            if offGrid { chatGPT = false }
+        }
+    }
+    /// Answer with ChatGPT, through the Codex command-line tool, instead of Claude. Answers only.
+    @Published var chatGPT = false {
+        // Codex's list of models is read again whenever ChatGPT is switched on, so new ones appear.
+        didSet { if chatGPT, !oldValue { chatGPTModels = ChatGPT.models() } }
+    }
+    /// The Codex program, if installed.
+    let codex = ChatGPT.find()
+    /// Which ChatGPT model answers; nil for Codex's own default. Remembered between runs.
+    @Published var chatGPTModel: String? = UserDefaults.standard.string(forKey: "OMNISChatGPTModel") {
+        didSet { UserDefaults.standard.set(chatGPTModel, forKey: "OMNISChatGPTModel") }
+    }
+    /// The ChatGPT models Codex offers.
+    @Published private(set) var chatGPTModels: [ChatGPT.Model] = ChatGPT.models()
+    /// The ChatGPT model's name as shown.
+    var chatGPTTitle: String {
+        chatGPTModel.flatMap { slug in chatGPTModels.first { $0.slug == slug }?.title ?? slug } ?? "ChatGPT"
     }
     /// This one chat was moved to the local model, after Claude could not be used.
     @Published private(set) var chatLocal = false
@@ -184,6 +209,7 @@ final class ChatModel: ObservableObject {
             }
         }
         memoryFacts = memory?.facts() ?? []
+        proposedNotes = Vault.configured().map { MemoryOrganiser.pending(root: $0).count } ?? 0
         prune()
     }
 
@@ -395,8 +421,180 @@ final class ChatModel: ObservableObject {
         if isAnswering { sessionStale = true } else { claude?.endSession() }
     }
 
+    // MARK: Learning from chats
+
+    /// Which chats have been learned from. Nil while drawing pictures or rehearsing, so nothing is learned then.
+    var learnedChats: LearnedChats?
+    /// How Claude is reached for learning from a chat. Nil if Claude is not set up.
+    var learnWithClaude: ClaudeConfig?
+    /// Finds remembered things by meaning and the notes a message names. Nil while drawing pictures or rehearsing.
+    var memoryRecall: MemoryRecall?
+
+    /// Reads a few finished chats and keeps what is worth remembering from the user's own words.
+    /// Only with the vault chosen, never while answering, and a chat kept on this Mac is read only by the model on this Mac.
+    func learnFromChats() {
+        guard learnTask == nil, let learnedChats, let store, let memory, memory.isInVault, !isAnswering else { return }
+        let now = Date()
+        // A chat that failed lately is left for an hour, so it does not hold up the rest or cost a call every pass.
+        learnFailures = learnFailures.filter { now.timeIntervalSince($0.value.last) < 86_400 }
+        let ready = learnedChats.waiting(in: store, open: conversation.isEmpty ? nil : chatID, now: now)
+            .filter { id in learnFailures[id].map { now.timeIntervalSince($0.last) >= 3_600 } ?? true }
+        guard !ready.isEmpty else { return }
+        learnTask = Task { [weak self] in
+            var total = 0
+            for id in ready.prefix(3) {
+                guard let self, !Task.isCancelled, !self.isAnswering, let chat = store.load(id) else { break }
+                // Reopened since it was picked: it is still going, so it waits for a later pass.
+                if !self.conversation.isEmpty, self.chatID == id { continue }
+                guard let transcript = MemoryLearning.transcript(of: chat) else { learnedChats.mark(id, upTo: chat.updated); continue }
+                let existing = memory.facts()
+                let instructions = MemoryLearning.instructions(existing: existing)
+                var reply: String?
+                do {
+                    if MemoryLearning.keptOnThisMac(chat) {
+                        if let backend = self.backend {
+                            reply = try await Self.collect(backend.ask(instructions + "\n\n" + transcript, route: "local", web: false, personal: true))
+                        }
+                    } else if let config = self.learnWithClaude, !self.usageIsHigh, !self.isOffline {
+                        // Learning leaves the plan for the user's own questions, and waits for a connection.
+                        reply = try await ClaudeOneShot.ask(config, instructions: instructions, text: transcript)
+                    }
+                } catch {
+                    reply = nil
+                }
+                // Stopped because the user asked something: nothing is kept from a half-read chat.
+                if Task.isCancelled { break }
+                guard let reply else { continue }
+                guard let found = MemoryLearning.parse(reply) else { self.learningFailed(id); continue }
+                let changes: [String]
+                do { changes = try MemoryLearning.keep(found, from: chat.title, existing: existing, in: memory) } catch { self.learningFailed(id); continue }
+                learnedChats.mark(id, upTo: chat.updated)
+                self.learnFailures[id] = nil
+                // How many, never what: what was learned is in the vault, where the user can see it.
+                self.audit.record(action: "memory_learn", outcome: "ok", detail: "\(changes.count) changes")
+                if let root = Vault.chosen() { Vault.logChanges(changes, root: root) }
+                total += changes.count
+            }
+            // Stopped by a question: `stopLearning` has already let it go, and a newer pass may be running now.
+            guard let self, !Task.isCancelled else { return }
+            self.learnTask = nil
+            guard total > 0 else { return }
+            self.memoryFacts = memory.facts()
+            self.show(notice: total == 1 ? "OMNIS learned 1 thing from your chats. See Memory." : "OMNIS learned \(total) things from your chats. See Memory.", seconds: 8)
+            // A session already running keeps what it was told; the next one starts with what is new.
+            if self.isAnswering { self.sessionStale = true } else { self.claude?.endSession() }
+        }
+    }
+
+    private var learnTask: Task<Void, Never>?
+    /// Chats that could not be learned from lately, with how often. After three tries a chat is let go.
+    private var learnFailures: [UUID: (count: Int, last: Date)] = [:]
+
+    private func learningFailed(_ id: UUID) {
+        audit.record(action: "memory_learn", outcome: "failed")
+        let count = (learnFailures[id]?.count ?? 0) + 1
+        if count >= 3, let chat = store?.load(id) {
+            learnedChats?.mark(id, upTo: chat.updated)
+            learnFailures[id] = nil
+        } else {
+            learnFailures[id] = (count, Date())
+        }
+    }
+
+    /// A question from the user comes first: learning in progress stops and picks up on a later pass.
+    private func stopLearning() {
+        learnTask?.cancel()
+        learnTask = nil
+    }
+
+    private static func collect(_ stream: AsyncThrowingStream<AnswerEvent, Error>) async throws -> String {
+        var text = ""
+        for try await event in stream { if case .chunk(let piece) = event { text += piece } }
+        return text
+    }
+
+    /// Keeps something that waits for approval, as private. Only the user's click here does this.
+    func approveMemory(_ id: UUID) {
+        do { try memory?.move(id, to: .personal) } catch { show(notice: error.localizedDescription, seconds: 5) }
+        memoryChanged(by: "approved")
+    }
+
+    /// Has Claude group what is remembered into notes about one thing each, written into OMNIS/Proposed for
+    /// the user to read in Obsidian. Private lines are never sent. Nothing else in the vault changes until Apply.
+    func organiseMemory() {
+        guard !organising, let memory, memory.isInVault, let root = Vault.configured() else {
+            show(notice: "Organising needs your Obsidian vault. Choose it in the dashboard\u{2019}s System panel.", seconds: 5)
+            return
+        }
+        guard let config = learnWithClaude, !isOffline else {
+            show(notice: "Organising uses Claude, which is not available just now.", seconds: 5)
+            return
+        }
+        let given = MemoryOrganiser.given(memory.facts())
+        guard given.count >= 4 else {
+            show(notice: "There is not enough remembered yet to organise.", seconds: 4)
+            return
+        }
+        organising = true
+        Task { [weak self] in
+            var message: String
+            do {
+                let reply = try await ClaudeOneShot.ask(config, model: .sonnet, instructions: MemoryOrganiser.instructions(),
+                                                        text: MemoryOrganiser.text(of: given), seconds: 300)
+                if let proposals = MemoryOrganiser.parse(reply, facts: given), !proposals.isEmpty {
+                    let count = try MemoryOrganiser.propose(proposals, root: root)
+                    message = "\(count) notes proposed. Read them in Obsidian, in OMNIS/Proposed, then Apply or Discard here."
+                    self?.audit.record(action: "memory_organise", outcome: "ok", detail: "\(count) proposed")
+                } else {
+                    message = "Claude did not propose any notes. Try again later."
+                }
+            } catch {
+                message = "Organising did not finish: \(error.localizedDescription)"
+            }
+            guard let self else { return }
+            self.organising = false
+            self.proposedNotes = MemoryOrganiser.pending(root: root).count
+            self.show(notice: message, seconds: 8)
+        }
+    }
+
+    /// Moves the proposed notes into Projects, People and Topics. A note that exists only has a section added.
+    func applyProposedNotes() {
+        guard let root = Vault.configured() else { return }
+        do {
+            let changes = try MemoryOrganiser.apply(root: root)
+            Vault.logChanges(changes, root: root)
+            audit.record(action: "memory_organise", outcome: "applied", detail: "\(changes.count) notes")
+            show(notice: "\(changes.count) notes are in your vault now. OMNIS finds each by its name.", seconds: 6)
+            Task { await self.memoryRecall?.refresh() }
+        } catch {
+            show(notice: "Some notes could not be added: \(error.localizedDescription)", seconds: 6)
+        }
+        proposedNotes = MemoryOrganiser.pending(root: root).count
+    }
+
+    func discardProposedNotes() {
+        guard let root = Vault.configured() else { return }
+        MemoryOrganiser.discard(root: root)
+        proposedNotes = 0
+    }
+
+    /// Opens the proposed notes in Obsidian.
+    func openProposedNotes() {
+        guard let root = Vault.configured(), let first = MemoryOrganiser.pending(root: root).first,
+              let url = Vault.obsidianLink(for: first, root: root) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// Marks a guess as right.
+    func confirmMemory(_ id: UUID) {
+        do { try memory?.move(id, to: memoryFacts.first { $0.id == id }?.place ?? .learned, origin: "stated") } catch { show(notice: error.localizedDescription, seconds: 5) }
+        memoryChanged(by: "confirmed")
+    }
+
     private func memoryChanged(by what: String) {
         memoryFacts = memory?.facts() ?? []
+        proposedNotes = Vault.configured().map { MemoryOrganiser.pending(root: $0).count } ?? 0
         // What was remembered is never logged, only that the list changed.
         audit.record(action: "memory", outcome: what, detail: "\(memoryFacts.count) kept")
         if isAnswering { sessionStale = true } else { claude?.endSession() }
@@ -404,10 +602,26 @@ final class ChatModel: ObservableObject {
 
     /// For the model on this Mac, which has no standing instructions of its own to add to:
     /// what is remembered goes ahead of the earlier turns, within what the backend accepts.
-    private func withMemory(_ history: [ChatTurn]) -> [ChatTurn] {
-        guard let lines = memory?.promptLines(), !lines.isEmpty else { return history }
-        var note = "Things I have asked you to remember about me:"
-        for line in lines where note.count + line.count < 1_500 { note += "\n- \(line)" }
+    /// What the model on this Mac is given at the start, within what its note holds.
+    private func localMemoryLines() -> [String] {
+        var kept: [String] = []
+        var characters = 0
+        for line in memory?.promptLines() ?? [] {
+            characters += line.count + 3
+            if characters > 1_000 { break }
+            kept.append(line)
+        }
+        return kept
+    }
+
+    private func withMemory(_ history: [ChatTurn], lines: [String], notes: [Recalled.Note] = []) -> [ChatTurn] {
+        guard !lines.isEmpty || !notes.isEmpty else { return history }
+        var note = "Things you know about me. Lines marked as a guess are not confirmed:"
+        for line in lines where note.count + line.count < 2_600 { note += "\n- \(line)" }
+        // A note of mine that the question names, as background.
+        for named in notes where note.count + named.text.count < 5_000 {
+            note += "\n\nMy note \u{201C}\(named.title)\u{201D}:\n\(named.text)"
+        }
         let pair = [ChatTurn(role: .user, content: note), ChatTurn(role: .assistant, content: "Understood. I will keep those in mind.")]
         var kept = Array(history.suffix(Conversation.maxHistoryMessages - 2))
         var characters = kept.reduce(pair[0].content.count + pair[1].content.count) { $0 + $1.content.count }
@@ -441,6 +655,8 @@ final class ChatModel: ObservableObject {
         settings.gitHub = services.contains { $0.service == "github" }
         settings.weather = services.contains { $0.service == "weather" }
         settings.toolServers = toolServerNames()
+        settings.chatGPT = chatGPT
+        settings.codexInstalled = codex != nil
         return settings
     }
 
@@ -598,6 +814,7 @@ final class ChatModel: ObservableObject {
         askTask?.cancel()
         askTask = nil
         saveNow()
+        defer { learnFromChats() }
         claude?.endSession()
         resetChat()
         input = ""
@@ -831,6 +1048,28 @@ final class ChatModel: ObservableObject {
             offGrid = on
             if !on { chatLocal = false }
             show(notice: on ? "Off the grid: questions are answered on this Mac." : "Back to Claude.", seconds: 4)
+        case .chatGPT(let on):
+            if on, codex == nil {
+                show(notice: ChatGPTError.notInstalled.localizedDescription, seconds: 6)
+            } else if on, usesLocal {
+                show(notice: "Answers are kept on this Mac just now. Type /local off first, then /chatgpt on.", seconds: 6)
+            } else {
+                chatGPT = on
+                show(notice: on ? "Answers now come from ChatGPT, with no OMNIS tools or memory. /chatgpt off goes back to Claude." : "Back to Claude.", seconds: 5)
+            }
+        case .chatGPTModel(let slug):
+            let known = chatGPTModels
+            if codex == nil {
+                show(notice: ChatGPTError.notInstalled.localizedDescription, seconds: 6)
+            } else if usesLocal {
+                show(notice: "Answers are kept on this Mac just now. Type /local off first.", seconds: 6)
+            } else if !known.isEmpty, !known.contains(where: { $0.slug == slug }) {
+                show(notice: "ChatGPT models: " + known.map(\.slug).joined(separator: ", "), seconds: 8)
+            } else {
+                chatGPTModel = slug
+                chatGPT = true
+                show(notice: "Answers now come from \(chatGPTTitle). /chatgpt off goes back to Claude.", seconds: 5)
+            }
         case .spotifyHelp:
             show(notice: spotify?.isConnected == true ? "Spotify is connected. /spotify reconnect signs in again; /spotify off disconnects it."
                  : "To connect Spotify: make an app at developer.spotify.com/dashboard with the redirect \(SpotifyAuth.redirect), then type /spotify and its client ID.",
@@ -891,6 +1130,7 @@ final class ChatModel: ObservableObject {
     }
 
     private func ask(_ text: String, attachments: [Attachment], onThisMac: Bool) {
+        stopLearning()
         // A chat being used elsewhere, in the dashboard or by voice, is not one that has been left alone.
         if hiddenAt != nil { hiddenAt = Date() }
         // The typed prefixes still work for one message.
@@ -926,21 +1166,64 @@ final class ChatModel: ObservableObject {
         // so its own work is never mistaken for the Mac at rest.
         restMark = nil
         let stream: AsyncThrowingStream<AnswerEvent, Error>
-        if local {
+        if chatGPT, !local {
+            // ChatGPT gets the question, the earlier turns and the attached files: no tools and no memory.
+            guard let codex else {
+                fail(ChatGPTError.notInstalled.localizedDescription, log: "codex not installed")
+                return
+            }
+            if isOffline {
+                fail("There is no internet connection, so ChatGPT cannot answer.", log: "chatgpt offline")
+                return
+            }
+            // The whole chat goes to OpenAI: not one that already holds the calendar, a file, an email or the like.
+            if conversation.hasPersonalData || conversation.holdsOthersWords {
+                fail("This chat holds personal information or someone else\u{2019}s words, so it is not sent to ChatGPT. Ask in a new chat.",
+                     log: "chatgpt refused personal chat")
+                return
+            }
+            stream = ChatGPT.ask(codex: codex, question: options.text, history: history, attachments: attachments, spokenStyle: spokenStyle,
+                                 model: chatGPTModel, effort: effortChoice == .auto ? nil : effortChoice.rawValue)
+        } else if local {
             guard let backend else {
                 fail("The model on this Mac is not set up, so questions cannot be answered here yet.", log: "backend not configured")
                 return
             }
             // On this Mac, a chat that holds a file or the calendar does not
             // search the web, so none of it can end up in a search.
-            let personal = conversation.hasPersonalData || PersonalIntent.mentionsCalendar(options.text)
+            let given = localMemoryLines()
+            let recall = memoryRecall
+            let words = memory?.recall(for: options.text, skipping: Set(given)) ?? (lines: [], personal: false)
+            let alreadyPersonal = conversation.hasPersonalData || PersonalIntent.mentionsCalendar(options.text)
             // With no connection there is nothing to search.
-            let web = webEnabled && options.web && !conversation.hasPersonalData && !isOffline
+            let webAllowed = webEnabled && options.web && !conversation.hasPersonalData && !isOffline
             conversation.keepLocal()
             // A spoken question carries the same note on how to word a spoken reply as Claude is given.
             let asked = spokenStyle.map { options.text + "\n\n" + $0 } ?? options.text
-            stream = backend.ask(asked, route: "local", web: web, history: withMemory(history), attachments: attachments,
-                                 personal: personal, calendar: true, calendarWrite: offer.changes, deletes: offer.deletes)
+            let question = options.text
+            let changes = offer.changes, deletes = offer.deletes
+            let earlier = history
+            // What memory adds is looked up first, by meaning when it can be; then the question goes.
+            stream = AsyncThrowingStream { continuation in
+                let work = Task { @MainActor [weak self] in
+                    let found = await recall?.recall(for: question, skipping: Set(given))
+                        ?? Recalled(lines: words.lines, personal: words.personal)
+                    guard let self, !Task.isCancelled else { return continuation.finish() }
+                    // A private remembered thing counts as personal, like a file or the calendar.
+                    let personal = alreadyPersonal || found.personal
+                    let inner = backend.ask(asked, route: "local", web: webAllowed && !found.sensitive,
+                                            history: self.withMemory(earlier, lines: given + found.lines, notes: found.notes),
+                                            attachments: attachments, personal: personal, calendar: true,
+                                            calendarWrite: changes, deletes: deletes)
+                    do {
+                        for try await event in inner { continuation.yield(event) }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+                continuation.onTermination = { _ in work.cancel() }
+            }
         } else {
             guard let claude else { return }
             // Ordinary chats leave part of the Claude plan for your own work.
@@ -1230,6 +1513,8 @@ final class ChatModel: ObservableObject {
         switch details.route {
         case "local":
             parts.append("\(model), on this Mac")
+        case "chatgpt":
+            parts.append(model == ChatGPT.model ? "ChatGPT, through Codex" : "ChatGPT \(model), through Codex")
         case "claude":
             parts.append(Self.claudeName(model))
             if let effort = details.effort { parts.append("\(effort) effort") }
@@ -1251,6 +1536,7 @@ final class ChatModel: ObservableObject {
         case "claude-haiku-5-5": return "Claude Haiku 5.5"
         case "claude-sonnet-5-5": return "Claude Sonnet 5.5"
         case "claude-opus-5-5": return "Claude Opus 5.5"
+        case "claude-fable-5-2": return "Claude Fable 5.2"
         default: return model
         }
     }

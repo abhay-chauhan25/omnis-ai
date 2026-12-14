@@ -212,6 +212,22 @@ class OllamaClient:
 
     # -- models ----------------------------------------------------------
 
+    async def embed(self, model: str, texts: list[str], keep_alive_seconds: int, timeout: float = 90.0) -> list[list[float]]:
+        """Turn each text into a list of numbers that stands for its meaning.
+
+        The timeout covers loading the model the first time it is used.
+        """
+        body = {"model": model, "input": texts, "keep_alive": f"{int(keep_alive_seconds)}s"}
+        try:
+            reply = await asyncio.wait_for(self._json_untimed("POST", "/api/embed", body), timeout)
+        except asyncio.TimeoutError:
+            raise OllamaError("The local model server took too long to read the text.") from None
+        vectors = reply.get("embeddings")
+        if (not isinstance(vectors, list) or len(vectors) != len(texts)
+                or not all(isinstance(v, list) and v and all(isinstance(x, (int, float)) for x in v) for v in vectors)):
+            raise OllamaError("The local model server sent an unreadable reply.")
+        return [[float(x) for x in v] for v in vectors]
+
     async def chat(
         self,
         model: str,

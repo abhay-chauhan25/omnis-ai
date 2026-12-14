@@ -63,6 +63,26 @@ private struct TaskRow: View {
         draft = nil
     }
 
+    /// Edit, star and remove. Always there, so the keyboard and VoiceOver can reach them; only shown on hover.
+    private var actions: some View {
+        HStack(spacing: 9) {
+            Button { startEditing() } label: { Image(systemName: "pencil").font(.system(size: 11)).foregroundStyle(Ink.muted) }
+                .buttonStyle(.plain).help("Edit").accessibilityLabel("Edit task")
+            if !task.done, !task.highlighted {
+                Button { model.highlightTask(task.id) } label: { Image(systemName: "star").font(.system(size: 11)).foregroundStyle(Ink.muted) }
+                    .buttonStyle(.plain).help("Highlight this: it moves to the top").accessibilityLabel("Highlight")
+            }
+            Button { model.removeTask(task.id) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.muted) }
+                .buttonStyle(.plain).help("Remove").accessibilityLabel("Remove task")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(Capsule().fill(Ink.lift))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12)))
+        .offset(y: -3)
+        .opacity(hovering ? 1 : 0)
+        .allowsHitTesting(hovering)
+    }
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Button { model.toggleTask(task.id) } label: {
@@ -88,6 +108,8 @@ private struct TaskRow: View {
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { startEditing() }
                     .help("Double-click to edit")
+                    // Edit, star and remove float over the end of the words, so they take no room from them.
+                    .overlay(alignment: .topTrailing) { actions }
             }
             if draft == nil, !task.done {
                 // The priority, in its colour. Click to change it.
@@ -108,25 +130,11 @@ private struct TaskRow: View {
                 .help("Priority: \(task.level.title). Click to change")
                 .accessibilityLabel("Priority \(task.level.title)")
             }
-            if draft == nil {
-                Button { startEditing() } label: { Image(systemName: "pencil").font(.system(size: 11)).foregroundStyle(Ink.muted) }
-                    .buttonStyle(.plain).help("Edit").accessibilityLabel("Edit task")
-                    .opacity(hovering ? 1 : 0)
+            // A starred task keeps its star in view; clicking it takes the star off.
+            if draft == nil, task.highlighted, !task.done {
+                Button { model.highlightTask(task.id) } label: { Image(systemName: "star.fill").font(.system(size: 11)).foregroundStyle(Ink.gold) }
+                    .buttonStyle(.plain).help("Remove the highlight").accessibilityLabel("Remove highlight")
             }
-            // Always there, so the keyboard and VoiceOver can reach them; only shown on hover.
-            if !task.done {
-                Button { model.highlightTask(task.id) } label: {
-                    Image(systemName: task.highlighted ? "star.fill" : "star").font(.system(size: 11))
-                        .foregroundStyle(task.highlighted ? Ink.gold : Ink.muted)
-                }
-                .buttonStyle(.plain)
-                .help(task.highlighted ? "Remove the highlight" : "Highlight this: it moves to the top")
-                .accessibilityLabel(task.highlighted ? "Remove highlight" : "Highlight")
-                .opacity(hovering || task.highlighted ? 1 : 0)
-            }
-            Button { model.removeTask(task.id) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.muted) }
-                .buttonStyle(.plain).help("Remove").accessibilityLabel("Remove task")
-                .opacity(hovering ? 1 : 0)
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 9).fill(task.highlighted && !task.done ? Ink.gold.opacity(0.10) : hovering ? Color.white.opacity(0.04) : .clear))
@@ -172,6 +180,28 @@ struct DashboardView: View {
     @ObservedObject var voice: VoiceModel
     @FocusState private var askFocused: Bool
     @State private var showVoiceSettings = false
+    /// The focus length while it is being typed, or nil when it is not.
+    @State private var focusDraft: String?
+    @State private var focusDraftWrong = false
+    @FocusState private var focusEditing: Bool
+
+    private func startFocusEdit() {
+        guard !model.focus.isRunning else { return }
+        focusDraftWrong = false
+        focusDraft = String(model.focusMinutes)
+        focusEditing = true
+    }
+
+    /// Keeps what was typed if it is a length. When it is not, the field stays open to be put right, unless it is closing.
+    private func finishFocusEdit(keep: Bool, closing: Bool = false) {
+        guard let draft = focusDraft else { return }
+        if keep, !model.setFocusLength(draft), !closing {
+            focusDraftWrong = true
+            return
+        }
+        focusDraftWrong = false
+        focusDraft = nil
+    }
     /// Whether the extra usage facts are showing. Hidden until asked for.
     @AppStorage("OMNISShowMoreFacts") private var showMoreFacts = false
 
@@ -255,7 +285,7 @@ struct DashboardView: View {
             }
             Spacer()
             voiceControl
-            chip(chat.usesLocal ? chat.localLabel : "Claude \u{00B7} \(chat.modelChoice.title)", color: Ink.text)
+            chip(chat.usesLocal ? chat.localLabel : chat.chatGPT ? chat.chatGPTTitle : "Claude \u{00B7} \(chat.modelChoice.title)", color: Ink.text)
             if let usage = chat.usageLabel { chip(usage, color: chat.usageIsHigh ? .orange : Ink.text) }
             VStack(alignment: .trailing, spacing: 1) {
                 Text(model.clock).font(.mono(20, weight: .medium))
@@ -372,6 +402,7 @@ struct DashboardView: View {
                 .font(.system(size: 12)).foregroundStyle(Ink.muted)
         }
         .buttonStyle(.plain)
+        addTaskRow
     }
 
     @ViewBuilder private var toDoWhole: some View {
@@ -382,19 +413,51 @@ struct DashboardView: View {
             if !model.tasks.isEmpty, model.shownTasks.isEmpty {
                 Text("Nothing matches what is being shown.").font(.system(size: 12)).foregroundStyle(Ink.faint)
             }
-            HStack(spacing: 8) {
-                // Grows to take a pasted list: one task a line, or separated by commas.
-                TextField("Add something to do, or paste a list", text: $model.newTask, axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain).font(.system(size: 14)).padding(.vertical, 6)
-                    .onSubmit { model.addTask() }
-                    .accessibilityLabel("New task, or a pasted list")
-                Button("Add") { model.addTask() }.buttonStyle(PillButton(compact: true))
-                    .disabled(model.newTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            addTaskRow
+    }
+
+    /// The field for a new task, with the star and the priority to add it with. Shown minimised too.
+    @ViewBuilder private var addTaskRow: some View {
+        HStack(spacing: 8) {
+            Button { model.newTaskStarred.toggle() } label: {
+                Image(systemName: model.newTaskStarred ? "star.fill" : "star").font(.system(size: 12))
+                    .foregroundStyle(model.newTaskStarred ? Ink.gold : Ink.muted).frame(width: 16, height: 20).contentShape(Rectangle())
             }
-            if let note = model.taskNote {
-                Text(note).font(.system(size: 11.5)).foregroundStyle(Ink.faint)
+            .buttonStyle(.plain)
+            .help(model.newTaskStarred ? "The new task will be starred. Click to add it without a star" : "Star the new task")
+            .accessibilityLabel("Star the new task").accessibilityAddTraits(model.newTaskStarred ? .isSelected : [])
+            // Grows to take a pasted list: one task a line, or separated by commas.
+            TextField("Add a task, or paste a list", text: $model.newTask, axis: .vertical)
+                .lineLimit(1...6)
+                .textFieldStyle(.plain).font(.system(size: 14)).padding(.vertical, 6)
+                .onSubmit { model.addTask() }
+                .accessibilityLabel("New task, or a pasted list")
+            Menu {
+                ForEach(TaskPriority.allCases, id: \.self) { priority in
+                    Button { model.newTaskPriority = priority } label: {
+                        Label { Text(priority == model.newTaskPriority ? "\(priority.title)  \u{2713}" : priority.title) } icon: { Image(nsImage: Ink.dot(priority)) }
+                    }
+                }
+                if model.newTaskPriority != nil { Divider(); Button("No priority chosen") { model.newTaskPriority = nil } }
+            } label: {
+                if let priority = model.newTaskPriority {
+                    Text(priority.title.uppercased()).font(.mono(9, weight: .medium)).tracking(0.6)
+                        .foregroundStyle(Ink.priority(priority))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(Ink.priority(priority).opacity(0.14)))
+                } else {
+                    Image(systemName: "flag").font(.system(size: 11)).foregroundStyle(Ink.muted).frame(width: 16, height: 20)
+                }
             }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help(model.newTaskPriority.map { "The new task will be \($0.title.lowercased()) priority" } ?? "Choose a priority for the new task. Without one it is medium")
+            .accessibilityLabel("Priority for the new task: \(model.newTaskPriority?.title ?? "not chosen")")
+            Button("Add") { model.addTask() }.buttonStyle(PillButton(compact: true))
+                .disabled(model.newTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        if let note = model.taskNote {
+            Text(note).font(.system(size: 11.5)).foregroundStyle(Ink.faint)
+        }
     }
 
     /// Which priorities are shown, and in what order. A dot is lit when its priority is being shown.
@@ -437,10 +500,34 @@ struct DashboardView: View {
     private var focusAndCapture: some View {
         HStack(alignment: .top, spacing: 18) {
             Panel(title: "FOCUS") {
-                Text(model.focusDone ? "Done" : model.focusLabel).font(.mono(26, weight: .medium))
-                    .foregroundStyle(model.focus.isRunning ? Ink.gold : Ink.text)
-                    .accessibilityLabel(model.focusDone ? "Focus time finished" : "Focus time left \(model.focusLabel)")
-                Button(model.focus.isRunning ? "Stop" : "Start") { model.toggleFocus() }.buttonStyle(PillButton())
+                if let draft = focusDraft {
+                    // Minutes, or a length such as "1h30m". Return keeps it, Escape drops it, and so does clicking away.
+                    TextField("min", text: Binding(get: { draft }, set: { focusDraft = $0; focusDraftWrong = false }))
+                        .textFieldStyle(.plain).font(.mono(26, weight: .medium)).foregroundStyle(focusDraftWrong ? Color.orange : Ink.gold)
+                        .focused($focusEditing)
+                        .onSubmit { finishFocusEdit(keep: true) }
+                        .onExitCommand { finishFocusEdit(keep: false) }
+                        .onChange(of: focusEditing) { if !focusEditing { finishFocusEdit(keep: true, closing: true) } }
+                        .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.14)).frame(height: 1) }
+                        .accessibilityLabel("Focus length in minutes")
+                } else {
+                    Text(model.focusDone ? "Done" : model.focusLabel).font(.mono(26, weight: .medium))
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                        .foregroundStyle(model.focus.isRunning ? Ink.gold : Ink.text)
+                        .contentShape(Rectangle())
+                        .onTapGesture { startFocusEdit() }
+                        .help(model.focus.isRunning ? "Stop the timer to change its length" : "Click to change the length")
+                        .accessibilityLabel(model.focusDone ? "Focus time finished" : "Focus time left \(model.focusLabel)")
+                        .accessibilityAction(named: "Change the length") { startFocusEdit() }
+                }
+                Button(model.focus.isRunning ? "Stop" : "Start") {
+                    if focusDraft != nil { finishFocusEdit(keep: true, closing: true) }
+                    model.toggleFocus()
+                }
+                .buttonStyle(PillButton())
+                if let note = focusDraftWrong ? "Minutes, like 45 or 1h30m." : model.focusNote {
+                    Text(note).font(.system(size: 10.5)).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(width: 122)
             Panel(title: "QUICK CAPTURE") {
@@ -811,7 +898,7 @@ struct DashboardView: View {
 
     private var system: some View {
         Panel(title: "SYSTEM") {
-            row("Answering with", chat.usesLocal ? "the model on this Mac" : "Claude \u{00B7} \(chat.modelChoice.title)")
+            row("Answering with", chat.usesLocal ? "the model on this Mac" : chat.chatGPT ? "\(chat.chatGPTTitle), through Codex" : "Claude \u{00B7} \(chat.modelChoice.title)")
             row("Effort", chat.usesLocal ? "\u{2013}" : chat.effortChoice.title)
             row("Claude session", model.claudeSessionOpen ? "open" : "closed", dim: !model.claudeSessionOpen)
             row("Web search", chat.webEnabled ? "on" : "off", dim: !chat.webEnabled)
@@ -828,6 +915,19 @@ struct DashboardView: View {
                 Button(model.filesFolder == nil ? "Choose folder" : "Change") { model.chooseFilesFolder() }
                     .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Ink.gold)
                     .help("Pick the one folder OMNIS may read files in, and make or move files in after you confirm")
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text("Obsidian vault").font(.system(size: 13)).foregroundStyle(Ink.muted)
+                Spacer(minLength: 12)
+                if let vault = model.vaultFolder {
+                    Button((vault as NSString).lastPathComponent) { model.openVault() }.buttonStyle(.plain).font(.mono(12)).lineLimit(1)
+                        .truncationMode(.middle).help("\(vault). Click to open it in Obsidian")
+                    Button("Forget") { model.forgetVault() }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Ink.muted)
+                        .help("OMNIS stops using this vault. Your notes stay as they are")
+                }
+                Button(model.vaultFolder == nil ? "Choose vault" : "Change") { model.chooseVault() }
+                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Ink.gold)
+                    .help("Pick your Obsidian vault: OMNIS searches and reads your notes, takes brain dumps into Inbox, and keeps what it remembers there")
             }
             if let memory = model.memory {
                 Rectangle().fill(Ink.line).frame(height: 1)

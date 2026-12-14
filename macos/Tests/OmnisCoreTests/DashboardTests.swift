@@ -161,6 +161,7 @@ import Testing
         #expect(timer.label(now: now.addingTimeInterval(5000)) == "00:00")
         timer.stop()
         #expect(!timer.isRunning && timer.label(now: now) == "25:00")
+        #expect(FocusTimer(length: 90 * 60).label(now: now) == "1:30:00" && FocusTimer(length: 59 * 60).label(now: now) == "59:00")
     }
 
     @Test func onlyTheEndOfALongLogIsRead() throws {

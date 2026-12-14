@@ -7,6 +7,9 @@ App to service:
     {"type": "ask",    "id": "<request id>", "text": "<question>", "route": "auto"}
         ("route" is optional: "auto" or "local")
     {"type": "cancel", "id": "<request id>"}
+    {"type": "embed",  "id": "<request id>", "texts": ["...", "..."], "query": false}
+        (numbers standing for each text's meaning; "query": true for a question
+         being searched with, false for the remembered lines it is searched among)
     {"type": "tool_result", "id": "<request id>", "call_id": "...", "ok": true,
      "results": [{"title": "...", "url": "...", "snippet": "..."}], "error": "...",
      "content": "<text for tools that return text, such as the calendar>"}
@@ -36,6 +39,8 @@ Service to app:
      "arguments": {"title": "Lunch", "start": "2026-11-18T13:00", "end": "2026-11-18T14:00",
                    "all_day": "false", "location": "Cafe Rio"}}
     (The app only shows this to the user. Nothing is saved unless the user confirms.)
+    {"type": "embeddings", "id": "...", "model": "...", "vectors": [[0.1, ...], ...]}
+        (one list of numbers for each text, in the same order)
     {"type": "error", "code": "...", "message": "...", "id": "..."}   (id optional)
     {"type": "bye", "reason": "idle"}
 """
@@ -48,12 +53,14 @@ from typing import Any
 
 from . import __version__
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 SERVICE_NAME = "omnis-backend"
 MAX_TEXT_CHARS = 100_000
 MAX_ID_CHARS = 128
 
-CLIENT_TYPES = ("hello", "ask", "cancel", "tool_result")
+CLIENT_TYPES = ("hello", "ask", "cancel", "tool_result", "embed")
+MAX_EMBED_TEXTS = 64
+MAX_EMBED_TEXT_CHARS = 4_000
 MAX_ATTACHMENTS = 4
 MAX_IMAGE_BASE64_CHARS = 6_000_000      # about 4.5 MB of image
 MAX_ATTACHMENT_TEXT_CHARS = 60_000
@@ -107,6 +114,15 @@ def decode_client(line: bytes) -> dict[str, Any]:
         return {"type": "cancel", "id": request_id}
     if kind == "tool_result":
         return _decode_tool_result(obj, request_id)
+    if kind == "embed":
+        texts = obj.get("texts")
+        if (not isinstance(texts, list) or not texts or len(texts) > MAX_EMBED_TEXTS
+                or not all(isinstance(t, str) and t.strip() and len(t) <= MAX_EMBED_TEXT_CHARS for t in texts)):
+            raise ProtocolError("bad_request", f"'texts' must be 1 to {MAX_EMBED_TEXTS} non-empty strings", request_id)
+        query = obj.get("query", False)
+        if not isinstance(query, bool):
+            raise ProtocolError("bad_request", "'query' must be true or false", request_id)
+        return {"type": "embed", "id": request_id, "texts": texts, "query": query}
 
     text = obj.get("text")
     if not isinstance(text, str) or not text.strip():
@@ -280,6 +296,10 @@ def tool_request(
     if arguments:
         out["arguments"] = arguments
     return out
+
+
+def embeddings(request_id: str, model: str, vectors: list[list[float]]) -> dict[str, Any]:
+    return {"type": "embeddings", "id": request_id, "model": model, "vectors": vectors}
 
 
 def error(code: str, message: str, request_id: str | None = None) -> dict[str, Any]:

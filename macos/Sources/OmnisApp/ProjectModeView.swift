@@ -38,33 +38,11 @@ struct ProjectModeView: View {
     private var terminals: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Menu {
-                    ForEach(model.projects) { project in
-                        Button(project.name) { model.select(project) }
-                    }
-                } label: {
-                    Text(model.selected?.name ?? "Choose a project").font(.system(size: 13, weight: .semibold))
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-                .accessibilityLabel("Project: \(model.selected?.name ?? "none")")
-
+                // Every session, in every project. Clicking one shows it, with its project beside it.
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(model.visibleTabs) { tab in
-                            let current = tab.id == model.currentTab?.id
-                            HStack(spacing: 6) {
-                                Circle().fill(tab.ended ? Tone.faint : Tone.gold).frame(width: 6, height: 6)
-                                Text(tab.title).font(.system(size: 12, design: .monospaced)).lineLimit(1)
-                                Button { model.close(tab.id) } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
-                                    .buttonStyle(.plain).foregroundStyle(Tone.faint)
-                                    .help(tab.ended ? "Close this tab" : "End this session and close the tab")
-                                    .accessibilityLabel("Close \(tab.title)")
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(Capsule().fill(current ? Color.white.opacity(0.10) : Color.white.opacity(0.03)))
-                            .contentShape(Capsule())
-                            .onTapGesture { model.activeTab = tab.id }
-                            .accessibilityAddTraits(current ? .isSelected : [])
+                        ForEach(model.tabs) { tab in
+                            tabChip(tab)
                         }
                     }
                 }
@@ -74,22 +52,57 @@ struct ProjectModeView: View {
                 }
                 .help(model.showShell ? "Hide your terminal" : "Show a terminal for your own commands, in this project's folder")
                 .accessibilityLabel(model.showShell ? "Hide terminal" : "Show terminal")
-                Button { model.openTerminal() } label: { Label("New session", systemImage: "plus") }
-                    .help("Start a new Claude Code session in this project")
-                Button("From a brief\u{2026}") { model.showBrief = true }
-                    .help("Write what you want built, and start a session with it as the first message")
-                    .popover(isPresented: $model.showBrief, arrowEdge: .bottom) { briefEditor }
+                Menu {
+                    Section("New session in") {
+                        ForEach(projectsInOrder) { project in
+                            Button(project == model.selected ? "\(project.name) (in view)" : project.name) { model.openTerminal(in: project) }
+                        }
+                    }
+                    if let selected = model.selected {
+                        Section(selected.name) {
+                            Button("Resume the last one") { model.openTerminal(resume: true) }
+                            Button("Start from a brief\u{2026}") { model.showBrief = true }
+                        }
+                    }
+                } label: {
+                    Label("New", systemImage: "plus").font(.system(size: 12)).foregroundStyle(Tone.muted)
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                .help("Start a Claude Code session in any of your projects")
+                .accessibilityLabel("New session")
+                .popover(isPresented: $model.showBrief, arrowEdge: .bottom) { briefEditor }
             }
             .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Tone.muted)
             .padding(.horizontal, 12).padding(.vertical, 8)
 
             Rectangle().fill(Tone.line).frame(height: 1)
 
-            if let tab = model.currentTab {
-                TerminalHost(view: tab.view).id(tab.id).padding(8)
+            if let tab = model.currentTab, let view = tab.view {
+                TerminalHost(view: view).id(tab.id).padding(8)
+            } else if let tab = model.currentTab {
+                // Brought back from the last time OMNIS ran: nothing runs until it is asked for.
+                VStack(spacing: 14) {
+                    Text("\(tab.project.name) \u{00B7} \(tab.title)").font(.system(size: 14, weight: .medium)).foregroundStyle(Tone.text)
+                    Text("Paused since OMNIS last quit. Resuming picks the conversation up where it stopped.")
+                        .font(.system(size: 12)).foregroundStyle(Tone.faint).multilineTextAlignment(.center).frame(maxWidth: 440)
+                    Button("Resume") { model.resume(tab.id) }.buttonStyle(Chip(strong: true))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 14) {
-                    Text("No session open for \(model.selected?.name ?? "this project").").font(.system(size: 14)).foregroundStyle(Tone.muted)
+                    HStack(spacing: 6) {
+                        Text("No session open for").font(.system(size: 14)).foregroundStyle(Tone.muted)
+                        Menu {
+                            ForEach(model.projects) { project in
+                                Button(project.name) { model.select(project) }
+                            }
+                        } label: {
+                            Text(model.selected?.name ?? "a project").font(.system(size: 14, weight: .semibold))
+                        }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .help("Choose the project")
+                        .accessibilityLabel("Project: \(model.selected?.name ?? "none")")
+                    }
                     HStack(spacing: 10) {
                         Button("New session") { model.openTerminal() }.buttonStyle(Chip(strong: true))
                         Button("Resume the last one") { model.openTerminal(resume: true) }.buttonStyle(Chip())
@@ -120,9 +133,54 @@ struct ProjectModeView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    /// The project in view first, then the rest by name.
+    private var projectsInOrder: [RegistryEntry] {
+        guard let selected = model.selected else { return model.projects }
+        return [selected] + model.projects.filter { $0 != selected }
+    }
+
+    /// One session's tab: its project and name, and a dot that is gold while it runs, an outline while it
+    /// is paused, and grey once it has ended. A finished prompt turns it green, and Claude waiting for the
+    /// user turns it orange, until the user looks.
+    private func tabChip(_ tab: ProjectModeModel.Tab) -> some View {
+        let current = tab.id == model.currentTab?.id
+        let state = tab.paused ? "paused" : tab.ended ? "ended" : tab.status == .needsYou ? "needs you"
+            : tab.status == .finished ? "finished" : "running"
+        return HStack(spacing: 6) {
+            Group {
+                if tab.paused {
+                    Circle().strokeBorder(Tone.gold, lineWidth: 1)
+                } else if tab.ended {
+                    Circle().fill(Tone.faint)
+                } else if tab.status == .needsYou {
+                    Circle().fill(Color.orange)
+                } else if tab.status == .finished {
+                    Circle().fill(Color.green.opacity(0.85))
+                } else {
+                    Circle().fill(Tone.gold)
+                }
+            }
+            .frame(width: 6, height: 6)
+            (Text(tab.project.name).foregroundStyle(current ? Tone.text : Tone.muted)
+                + Text(" \u{00B7} \(tab.title)").foregroundStyle(tab.paused || tab.ended ? Tone.faint : Tone.muted))
+                .font(.system(size: 12, design: .monospaced)).lineLimit(1)
+            Button { model.close(tab.id) } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
+                .buttonStyle(.plain).foregroundStyle(Tone.faint)
+                .help(tab.running ? "End this session and close the tab" : "Close this tab")
+                .accessibilityLabel("Close \(tab.project.name) \(tab.title)")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Capsule().fill(current ? Color.white.opacity(0.10) : Color.white.opacity(0.03)))
+        .contentShape(Capsule())
+        .onTapGesture { model.activate(tab.id) }
+        .help(tab.paused ? "Paused since OMNIS last quit. Click to pick it up again." : "\(tab.project.name) \u{00B7} \(tab.title)")
+        .accessibilityValue(state)
+        .accessibilityAddTraits(current ? .isSelected : [])
+    }
+
     private var briefEditor: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("What should be built?").font(.system(size: 13, weight: .semibold))
+            Text("What should be built in \(model.selected?.name ?? "this project")?").font(.system(size: 13, weight: .semibold))
             TextEditor(text: $model.brief).font(.system(size: 13)).frame(width: 420, height: 180)
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.12)))
                 .accessibilityLabel("Brief")

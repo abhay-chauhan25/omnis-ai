@@ -207,9 +207,9 @@ public final class TaskStore: @unchecked Sendable {
     }
 
     /// Adds everything in a pasted list. One already on the list and not finished is not added twice.
-    /// Returns how many were added and how many did not fit.
+    /// Returns how many were added and how many did not fit. The priority and the star are for every task added.
     @discardableResult
-    public func addAll(_ pasted: String) -> (added: Int, leftOut: Int) {
+    public func addAll(_ pasted: String, priority: TaskPriority? = nil, highlighted: Bool = false) -> (added: Int, leftOut: Int) {
         let wanted = Self.parse(pasted)
         guard !wanted.isEmpty else { return (0, 0) }
         return lock.withLock {
@@ -220,7 +220,9 @@ public final class TaskStore: @unchecked Sendable {
             for item in wanted {
                 if all.contains(where: { !$0.done && $0.text.caseInsensitiveCompare(item.text) == .orderedSame }) { continue }
                 guard all.count < Self.maxTasks else { leftOut += 1; continue }
-                all.append(TaskItem(text: item.text, done: item.done, added: stamp, finished: item.done ? stamp : nil, priority: item.priority))
+                // A priority written with the task itself wins over the one chosen for the whole lot. A finished task is never starred.
+                all.append(TaskItem(text: item.text, done: item.done, highlighted: highlighted && !item.done, added: stamp,
+                                    finished: item.done ? stamp : nil, priority: item.priority ?? priority))
                 // A moment apart, so the list keeps the order it was pasted in.
                 stamp = stamp.addingTimeInterval(0.001)
                 added += 1

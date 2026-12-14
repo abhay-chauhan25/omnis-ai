@@ -3,7 +3,7 @@ import Foundation
 /// The message protocol shared with `backend/omnis_backend/protocol.py`.
 /// One JSON object per line. Keep the two files in step.
 public enum BackendProtocol {
-    public static let version = 3
+    public static let version = 4
 }
 
 public enum ClientMessage: Equatable, Sendable {
@@ -13,6 +13,8 @@ public enum ClientMessage: Equatable, Sendable {
              personal: Bool = false, calendar: Bool = false, calendarWrite: Bool = false,
              calendarDelete: DeleteLevel = .none)
     case cancel(id: String)
+    /// Asks for numbers standing for each text's meaning. `query` is true for a question being searched with.
+    case embed(id: String, texts: [String], query: Bool)
     /// The app's reply to a `toolRequest`: what the search found, or why it failed.
     case toolResult(id: String, callID: String, ok: Bool, results: [SearchResult], error: String, content: String = "")
 }
@@ -56,6 +58,8 @@ public enum ServiceMessage: Equatable, Sendable {
     case answerDone(id: String, model: String?, cancelled: Bool, details: AnswerDetails)
     /// The model wants the app to do something. Only "web_search" exists.
     case toolRequest(id: String, callID: String, tool: String, query: String, arguments: [String: String] = [:])
+    /// One list of numbers for each text of an `embed`, in the same order.
+    case embeddings(id: String, model: String, vectors: [[Float]])
     case error(id: String?, code: String, message: String)
     case bye(reason: String)
 }
@@ -94,6 +98,8 @@ public enum ProtocolCodec {
             ]
         case .cancel(let id):
             object = ["type": "cancel", "id": id]
+        case .embed(let id, let texts, let query):
+            object = ["type": "embed", "id": id, "texts": texts, "query": query]
         }
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
@@ -162,6 +168,10 @@ public enum ProtocolCodec {
             return .toolRequest(id: try string("id"), callID: try string("call_id"),
                                 tool: try string("tool"), query: String(try string("query").prefix(400)),
                                 arguments: arguments)
+        case "embeddings":
+            guard let raw = object["vectors"] as? [[NSNumber]] else { throw ProtocolCodecError.missingField("vectors") }
+            return .embeddings(id: try string("id"), model: String(try string("model").prefix(200)),
+                               vectors: raw.map { $0.map(\.floatValue) })
         case "error":
             return .error(id: object["id"] as? String, code: try string("code"), message: try string("message"))
         case "bye":

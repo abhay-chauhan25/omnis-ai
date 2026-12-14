@@ -521,7 +521,17 @@ final class VoiceModel: ObservableObject {
     /// Puts a spoken task on the dashboard's to-do list. False if it could not be added.
     var addTask: ((String) -> Bool)?
 
+    /// Puts a spoken thought on the end of the vault's Inbox note, and says what happened.
+    var addToInbox: ((String) -> String)?
+
     private func ask(_ said: String) {
+        // "Add ... to my inbox", "brain dump ...": also done here, with no model asked.
+        if let addToInbox, let thought = VaultPhrases.inboxNote(said) {
+            awaited = nil
+            let reply = addToInbox(thought)
+            run(reply.hasPrefix("Added") ? flow.answered(reply, pending: nil) : flow.failed(reply))
+            return
+        }
         // "Add ... to my to-do list" is done here on this Mac, with no model asked.
         if let addTask, let task = TaskPhrases.taskToAdd(said) {
             awaited = nil

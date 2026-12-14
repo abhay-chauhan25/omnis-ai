@@ -26,7 +26,7 @@ public final class ClockTools: AssistantTools, Sendable {
 
     /// Whole minutes from what a model gave: "25", "25 minutes", "1 hour 30 minutes", "2h30m", "120 seconds".
     /// Nil unless every part is understood and it comes to a whole number of minutes from 1 to 1,440.
-    static func minutes(_ text: String) -> Int? {
+    public static func minutes(_ text: String) -> Int? {
         let lowered = text.lowercased().replacingOccurrences(of: " and ", with: " ").replacingOccurrences(of: ",", with: " ")
             .trimmingCharacters(in: .whitespaces)
         guard !lowered.isEmpty, lowered.count <= 40 else { return nil }
@@ -94,6 +94,12 @@ public final class ClockTools: AssistantTools, Sendable {
             }
             throw ToolRefusal("the Clock app did not take that just now")
         }
+    }
+
+    /// Starts a timer in the Clock app, for the dashboard's own focus timer: the user's click, not a model's request.
+    public func startTimer(minutes: Int) async throws {
+        guard (1...1_440).contains(minutes) else { throw ToolRefusal("a timer is between 1 minute and 24 hours") }
+        try await runShortcut(Self.timerShortcut, input: String(minutes), action: "Start Timer")
     }
 
     public func run(tool: String, arguments: [String: String], access: ToolAccess) async throws -> ToolOutcome {

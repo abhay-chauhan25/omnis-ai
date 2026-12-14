@@ -953,3 +953,19 @@ final class Collected<Value: Sendable>: @unchecked Sendable {
         try? FileManager.default.removeItem(at: session)
     }
 }
+
+
+@Suite struct FableChoiceTests {
+    @Test func fableIsUsedOnlyWhenPickedAndAtHighEffort() {
+        #expect(SlashCommand.parse("/model fable") == .model(.fable))
+        #expect(SlashCommand.parse("/model mythos") != .model(.fable))
+        let picked = ClaudeRouter.choose(text: "hello", model: .fable)
+        #expect(picked.model == .fable && picked.effort == "high")
+        // Spoken, it keeps its effort: the user picked the strongest model on purpose.
+        #expect(ClaudeRouter.choose(text: "hello", model: .fable, spoken: true).effort == "high")
+        #expect(ClaudeRouter.choose(text: "hello", model: .fable, effort: .low).effort == "low")
+        // Auto never reaches for it.
+        #expect(ClaudeRouter.choose(text: "think through this decision").model == .opus)
+        #expect(ClaudeModel.fable.rawValue == "fable" && ModelChoice.fable.title == "Fable")
+    }
+}

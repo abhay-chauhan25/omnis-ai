@@ -23,6 +23,7 @@ public struct Features: Equatable, Sendable {
         AddOn(id: "contacts", name: "Contacts", about: "Look a person up in your contacts.", services: ["contacts"]),
         AddOn(id: "photos", name: "Photos", about: "Find and show your photos. Asks for Photos.", services: ["photos"]),
         AddOn(id: "notes", name: "Notes", about: "Read your notes, and make or add to one after you confirm.", services: ["notes"]),
+        AddOn(id: "vault", name: "Obsidian vault", about: "Search and read your notes, take brain dumps into Inbox, and keep what OMNIS remembers as a note.", services: ["vault"]),
         AddOn(id: "files", name: "Files", about: "Read files in one folder you pick, and make or move a file after you confirm.", services: ["files"]),
         AddOn(id: "browsers", name: "Safari and Chrome", about: "List, open and close tabs, and read the page you are on.", services: ["browser"]),
         AddOn(id: "spotify", name: "Spotify", about: "Play and control music in the Spotify app.", services: ["spotify"]),

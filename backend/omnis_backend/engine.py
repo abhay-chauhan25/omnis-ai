@@ -262,6 +262,13 @@ DEFAULT_MODEL = "gemma4:12b"
 CONTEXT_TOKENS = 8192
 DOCUMENT_CONTEXT_TOKENS = 24576
 
+# Finds remembered things by meaning. Chosen by comparing it with nomic-embed-text on the
+# user's own memory note: it told related lines from unrelated ones far more clearly.
+DEFAULT_EMBED_MODEL = "qwen3-embedding:0.6b"
+EMBED_KEEP_ALIVE_SECONDS = 120
+EMBED_QUERY_PREFIX = ("Instruct: Given a message the user sent to their assistant, "
+                      "retrieve facts about the user that help answer it\nQuery: ")
+
 MAX_SEARCHES = 2
 MAX_QUERY_CHARS = 200
 MAX_SNIPPET_CHARS = 500
@@ -279,8 +286,10 @@ class LocalEngine:
         whole_answer_timeout: float = 600.0,
         search_timeout: float = 70.0,
         think: bool | None = False,
+        embed_model: str = DEFAULT_EMBED_MODEL,
     ):
         self._client = client
+        self._embed_model = embed_model
         self._models = {Target.LIGHT: light_model, Target.MODERATE: moderate_model}
         self._keep_alive = keep_alive_seconds
         self._first_timeout = first_piece_timeout
@@ -323,6 +332,17 @@ class LocalEngine:
                                           calendar_write=bool(options.get("calendar_write")),
                                           calendar_delete=str(options.get("calendar_delete") or "none")):
                 yield item
+
+    async def embed(self, texts: list[str], query: bool) -> tuple[str, list[list[float]]]:
+        """Numbers standing for each text's meaning, for finding remembered things by meaning.
+
+        A question is worded as a search for facts about the user; a remembered line is read as it is.
+        The embedding model is small and unloads itself soon after, apart from the answering model.
+        """
+        await self._client.ensure_server()
+        self._used.add(self._embed_model)
+        inputs = [EMBED_QUERY_PREFIX + text if query else text for text in texts]
+        return self._embed_model, await self._client.embed(self._embed_model, inputs, EMBED_KEEP_ALIVE_SECONDS)
 
     async def close(self) -> None:
         # Unload everything this engine loaded, in case an earlier unload failed.

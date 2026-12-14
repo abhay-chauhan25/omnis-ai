@@ -89,6 +89,7 @@ import Testing
             record("web_search", detail: "5 results", ago: 2, now: now),
             record("service", detail: "Checked the weather", ago: 0.1, now: now),
             record("messages_change", ago: 3, now: now),
+            record("ask", detail: "model gpt-6.2-sol, route chatgpt", ago: 2, now: now),
         ]
         var settings = Outbound.Settings()
         settings.webSearch = true
@@ -98,6 +99,12 @@ import Testing
         #expect(rows["weather"]?.uses == 1)
         #expect(rows["messages"]?.uses == 1)
         #expect(rows["claude"]?.active == true)
+        // ChatGPT is counted on its own, never as Claude, and is open only while switched on.
+        #expect(rows["chatgpt"]?.uses == 1 && rows["chatgpt"]?.state == "not installed" && rows["chatgpt"]?.active == false)
+        settings.codexInstalled = true
+        #expect(Outbound.rows(settings, records: []).first { $0.id == "chatgpt" }?.state == "off")
+        settings.chatGPT = true
+        #expect(Outbound.rows(settings, records: []).first { $0.id == "chatgpt" }?.active == true)
     }
 
     @Test func nothingIsShownAsOpenWhenItIsNot() {
@@ -116,7 +123,10 @@ import Testing
         settings.spotifyConnected = true
         settings.gitHub = true
         rows = Dictionary(uniqueKeysWithValues: Outbound.rows(settings, records: []).map { ($0.id, $0) })
-        for id in ["claude", "web", "spotify", "github", "weather", "project"] {
+        settings.codexInstalled = true
+        settings.chatGPT = true
+        rows = Dictionary(uniqueKeysWithValues: Outbound.rows(settings, records: []).map { ($0.id, $0) })
+        for id in ["claude", "chatgpt", "web", "spotify", "github", "weather", "project"] {
             #expect(rows[id]?.active == false, "\(id)")
             #expect(rows[id]?.state == "offline", "\(id)")
         }
@@ -129,7 +139,7 @@ import Testing
     /// Every service that can reach outside the Mac has a row: a new one must be added here too.
     @Test func everyOutsideServiceHasARow() {
         let ids = Set(Outbound.rows(Outbound.Settings(), records: []).map(\.id))
-        #expect(ids == ["claude", "web", "spotify", "github", "weather", "location", "messages", "project", "apple"])
+        #expect(ids == ["claude", "chatgpt", "web", "spotify", "github", "weather", "location", "messages", "project", "apple"])
     }
 }
 

@@ -7,9 +7,19 @@ import Foundation
 /// session may do without asking is whatever the user's Claude Code settings say.
 public enum ProjectSession {
     /// The options for one session. `brief` is typed in as its first message.
-    public static func arguments(name: String, resume: Bool = false, brief: String? = nil) -> [String] {
+    ///
+    /// With a `session`, the conversation has that id: a new one is started under it, or with `resume`
+    /// that exact one is picked up again. With `resume` and no id, the folder's most recent one is.
+    public static func arguments(name: String, session: UUID? = nil, resume: Bool = false, settings: String? = nil, brief: String? = nil) -> [String] {
         var arguments = ["--name", name]
-        if resume { arguments.append("--continue") }
+        // Extra settings for this session only, such as the hooks that tell OMNIS when it finishes.
+        if let settings, !settings.isEmpty { arguments += ["--settings", settings] }
+        switch (session, resume) {
+        case (let id?, true): arguments += ["--resume", id.uuidString.lowercased()]
+        case (let id?, false): arguments += ["--session-id", id.uuidString.lowercased()]
+        case (nil, true): arguments.append("--continue")
+        case (nil, false): break
+        }
         // After "--", so a brief can never be read as an option.
         if let brief = brief?.trimmingCharacters(in: .whitespacesAndNewlines), !brief.isEmpty {
             arguments += ["--", brief]
@@ -35,6 +45,66 @@ public enum ProjectSession {
         let encoded = String(path.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) && $0.isASCII ? Character($0) : "-" })
         return home.appendingPathComponent(".claude/projects", isDirectory: true).appendingPathComponent(encoded, isDirectory: true)
     }
+
+    /// Where Claude Code keeps the record of one conversation.
+    public static func transcript(for project: URL, session: UUID, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        transcriptFolder(for: project, home: home).appendingPathComponent(session.uuidString.lowercased() + ".jsonl")
+    }
+
+    /// The id of the project's most recent conversation, read from its record's name. Nil if there is none.
+    public static func latestSession(for project: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> UUID? {
+        SessionTranscripts.latest(in: transcriptFolder(for: project, home: home))
+            .flatMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) }
+    }
+}
+
+/// A session tab as it is kept between runs of OMNIS: which project, which conversation, and its name.
+public struct SavedProjectSession: Codable, Equatable, Sendable {
+    /// The project's registry id, such as "project:Voyager".
+    public var project: String
+    public var session: UUID
+    public var title: String
+
+    public init(project: String, session: UUID, title: String) {
+        self.project = project
+        self.session = session
+        self.title = title
+    }
+}
+
+/// The session tabs open when OMNIS last quit, so they come back, paused, the next time.
+/// Only ids, project names and tab names are kept; the conversations stay in Claude Code's own records.
+public enum SavedProjectSessions {
+    public static let most = 24
+
+    public static func load(from file: URL) -> [SavedProjectSession] {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([SavedProjectSession].self, from: $0) } ?? []
+    }
+
+    public static func save(_ sessions: [SavedProjectSession], to file: URL) {
+        var seen = Set<UUID>()
+        let kept = sessions.filter { seen.insert($0.session).inserted }.prefix(most)
+        guard let data = try? JSONEncoder().encode(Array(kept)) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    /// The saved tabs that can still be picked up: their project is still one of the user's, and Claude Code
+    /// still has a record of the conversation. A session closed before anything was said in it has none.
+    public static func restorable(_ saved: [SavedProjectSession], projects: [RegistryEntry],
+                                  home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [(SavedProjectSession, RegistryEntry)] {
+        saved.compactMap { item in
+            guard let project = projects.first(where: { $0.id == item.project }),
+                  FileManager.default.fileExists(atPath: ProjectSession.transcript(for: project.url, session: item.session, home: home).path)
+            else { return nil }
+            return (item, project)
+        }
+    }
+}
+
+public extension OmnisPaths {
+    static var projectSessionsFile: URL { supportDirectory.appendingPathComponent("project-sessions.json") }
 }
 
 /// A typed request to work on a project in project mode, such as
@@ -104,10 +174,20 @@ public enum SessionTranscripts {
         }
     }
 
+    /// What the project's most recent session has been doing.
     public static func load(project: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
                             maxBytes: Int = 600_000) -> SessionActivity? {
-        guard let file = latest(in: ProjectSession.transcriptFolder(for: project, home: home)),
-              let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        latest(in: ProjectSession.transcriptFolder(for: project, home: home)).flatMap { load(file: $0, maxBytes: maxBytes) }
+    }
+
+    /// What one session has been doing. Nil until it has written its record.
+    public static func load(project: URL, session: UUID, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                            maxBytes: Int = 600_000) -> SessionActivity? {
+        load(file: ProjectSession.transcript(for: project, session: session, home: home), maxBytes: maxBytes)
+    }
+
+    static func load(file: URL, maxBytes: Int = 600_000) -> SessionActivity? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
         let start = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
@@ -120,7 +200,7 @@ public enum SessionTranscripts {
         return activity.isEmpty ? nil : activity
     }
 
-    static func short(_ text: String, _ limit: Int = 140) -> String {
+    public static func short(_ text: String, _ limit: Int = 140) -> String {
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return flat.count > limit ? String(flat.prefix(limit - 1)) + "\u{2026}" : flat
     }

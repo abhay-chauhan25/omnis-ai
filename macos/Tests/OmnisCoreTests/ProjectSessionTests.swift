@@ -79,6 +79,63 @@ import Testing
         #expect(SessionTranscripts.brief(nil, changedFiles: []) == "No Claude Code session has been recorded for this project yet.")
     }
 
+    @Test func eachSessionHasItsOwnIdSoItCanBeFollowedAndPickedUpAgain() {
+        let id = UUID(uuidString: "2146B52F-D2B4-4A11-AC78-4DCAF84C652B")!
+        // Claude Code names its records with the id in small letters, so it is passed that way.
+        #expect(ProjectSession.arguments(name: "x", session: id) == ["--name", "x", "--session-id", "2146b52f-d2b4-4a11-ac78-4dcaf84c652b"])
+        #expect(ProjectSession.arguments(name: "x", session: id, resume: true) == ["--name", "x", "--resume", "2146b52f-d2b4-4a11-ac78-4dcaf84c652b"])
+        #expect(ProjectSession.arguments(name: "x", session: id, brief: "--help me") == ["--name", "x", "--session-id", "2146b52f-d2b4-4a11-ac78-4dcaf84c652b", "--", "--help me"])
+        #expect(ProjectSession.arguments(name: "x") == ["--name", "x"])
+        let home = URL(fileURLWithPath: "/Users/me")
+        #expect(ProjectSession.transcript(for: URL(fileURLWithPath: "/Users/me/projects/omnis"), session: id, home: home).path
+                == "/Users/me/.claude/projects/-Users-me-projects-omnis/2146b52f-d2b4-4a11-ac78-4dcaf84c652b.jsonl")
+    }
+
+    @Test func theSessionInViewIsReadFromItsOwnRecordNotTheLatest() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("omnis-home-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let project = URL(fileURLWithPath: "/Users/me/projects/demo")
+        let folder = ProjectSession.transcriptFolder(for: project, home: home)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let first = UUID(), second = UUID()
+        #expect(SessionTranscripts.load(project: project, session: first, home: home) == nil)
+        #expect(ProjectSession.latestSession(for: project, home: home) == nil)
+        try #"{"type":"last-prompt","lastPrompt":"first"}"#.write(to: ProjectSession.transcript(for: project, session: first, home: home), atomically: true, encoding: .utf8)
+        let newer = ProjectSession.transcript(for: project, session: second, home: home)
+        try #"{"type":"last-prompt","lastPrompt":"second"}"#.write(to: newer, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: newer.path)
+        #expect(SessionTranscripts.load(project: project, session: first, home: home)?.lastPrompt == "first")
+        #expect(SessionTranscripts.load(project: project, home: home)?.lastPrompt == "second")
+        #expect(ProjectSession.latestSession(for: project, home: home) == second)
+    }
+
+    @Test func openTabsAreKeptAndOnlyThoseThatCanStillBePickedUpComeBack() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("omnis-home-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let voyager = RegistryEntry(kind: .project, name: "Voyager", url: URL(fileURLWithPath: "/Users/me/projects/voyager"))
+        let omnis = RegistryEntry(kind: .project, name: "OMNIS", url: URL(fileURLWithPath: "/Users/me/projects/omnis"))
+        let kept = UUID(), unsaid = UUID(), gone = UUID()
+        let saved = [SavedProjectSession(project: voyager.id, session: kept, title: "Fix auth"),
+                     SavedProjectSession(project: voyager.id, session: kept, title: "Twice"),
+                     SavedProjectSession(project: omnis.id, session: unsaid, title: "Nothing said yet"),
+                     SavedProjectSession(project: "project:Deleted", session: gone, title: "Old")]
+        let file = home.appendingPathComponent("support/project-sessions.json")
+        SavedProjectSessions.save(saved, to: file)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let loaded = SavedProjectSessions.load(from: file)
+        // The same conversation is kept once.
+        #expect(loaded.map(\.session) == [kept, unsaid, gone] && loaded.first?.title == "Fix auth")
+        #expect(SavedProjectSessions.load(from: home.appendingPathComponent("missing.json")).isEmpty)
+
+        // Only a session Claude Code has a record of, in a project that still exists, comes back.
+        let transcript = ProjectSession.transcript(for: voyager.url, session: kept, home: home)
+        try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{}".write(to: transcript, atomically: true, encoding: .utf8)
+        let back = SavedProjectSessions.restorable(loaded, projects: [voyager, omnis], home: home)
+        #expect(back.count == 1 && back.first?.0.session == kept && back.first?.1 == voyager)
+    }
+
     @Test func theLatestSessionOfAProjectIsLoadedFromItsFolder() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("omnis-home-\(UUID().uuidString)")
         let project = URL(fileURLWithPath: "/Users/me/projects/demo")

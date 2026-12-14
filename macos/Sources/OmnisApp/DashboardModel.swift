@@ -40,7 +40,15 @@ final class DashboardModel: ObservableObject {
     /// What answers written on this Mac have used today.
     @Published private(set) var energyToday = EnergyLedger.Day()
     @Published private(set) var isVisible = false
-    @Published private(set) var focus = FocusTimer()
+    @Published private(set) var focus = FocusTimer(length: TimeInterval(DashboardModel.savedFocusMinutes() * 60))
+    /// Something to say under the focus timer, such as the Clock app's timer not starting.
+    @Published private(set) var focusNote: String?
+    /// The Clock app's timers. Nil when timers and alarms are switched off, or when drawing pictures.
+    var clockApp: ClockTools?
+    /// Whether the Clock app is timing the stretch now running, so that it does the ringing.
+    private var clockIsTiming = false
+    /// Counts the starts, so an answer from the Clock app about an earlier start is not taken for this one.
+    private var focusRun = 0
     @Published private(set) var focusDone = false
     @Published private(set) var captureNotice: String?
     /// The user's Claude Code usage, from the summary Claude Code keeps. Nil if there is none.
@@ -174,6 +182,7 @@ final class DashboardModel: ObservableObject {
         energy = [EnergyUse.Item(name: "Safari", impact: 12.4), EnergyUse.Item(name: "Music", impact: 3.1), EnergyUse.Item(name: "OMNIS", impact: 1.2)]
         energyToday = EnergyLedger.Day(joules: 412, answers: 9)
         filesFolder = "/Users/you/Documents/Coursework"
+        vaultFolder = "/Users/you/Notes"
         notesToday = 2
         // A made-up week of use, so the panels have something to count.
         let stamp = ISO8601DateFormatter()
@@ -427,10 +436,75 @@ final class DashboardModel: ObservableObject {
         audit.record(action: "files_folder", outcome: "forgotten")
     }
 
+    // MARK: Obsidian vault
+
+    /// The vault's folder, or nil if none is chosen.
+    @Published private(set) var vaultFolder: String? = Vault.chosen()?.path
+
+    /// Lets the user pick their vault. Only this, the user's own choice in a panel, ever sets it.
+    /// The first time, OMNIS adds its folders and moves what it remembers into a note there.
+    func chooseVault() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = Vault.known().first
+        panel.prompt = "Use this vault"
+        panel.message = "OMNIS will search and read your notes, add thoughts to Inbox and today's note, and add to or make other notes after you confirm. It keeps what it remembers as a note in an OMNIS folder there."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        func refuse(_ title: String, _ text: String) {
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = text
+            alert.runModal()
+        }
+        guard !FolderTools.tooWide(url) else { return refuse("That folder holds too much", "Pick the folder of your Obsidian vault.") }
+        guard Vault.isVault(url) else { return refuse("That is not an Obsidian vault", "Open the folder in Obsidian first, with \u{201C}Open folder as vault\u{201D}, then choose it here.") }
+        do {
+            // What was remembered before moves into the vault's note, once.
+            try Vault.prepare(url, memory: MemoryStore(file: OmnisPaths.memoryFile).facts())
+        } catch {
+            return refuse("The vault could not be set up", "OMNIS could not make its folders or notes in it.")
+        }
+        // The old list is kept as a copy with a new name, so it cannot come back into use later unseen.
+        let old = OmnisPaths.memoryFile
+        if FileManager.default.fileExists(atPath: old.path) {
+            let copy = old.deletingLastPathComponent().appendingPathComponent("memory-before-vault-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.moveItem(at: old, to: copy)
+        }
+        UserDefaults.standard.set(url.path, forKey: Vault.folderKey)
+        vaultFolder = url.path
+        audit.record(action: "vault", outcome: "chosen")
+        chat.toolsChanged()
+    }
+
+    func forgetVault() {
+        // What the vault's note holds now carries on in OMNIS's own file, so nothing forgotten there comes back.
+        if let root = Vault.chosen() {
+            let facts = MemoryStore(file: Vault.memoryFile(in: root)).facts()
+            let own = MemoryStore(file: OmnisPaths.memoryFile)
+            own.removeAll()
+            for fact in facts { try? own.add(fact.text) }
+        }
+        UserDefaults.standard.removeObject(forKey: Vault.folderKey)
+        vaultFolder = nil
+        audit.record(action: "vault", outcome: "forgotten")
+        chat.toolsChanged()
+    }
+
+    func openVault() {
+        guard let vaultFolder, let name = (vaultFolder as NSString).lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "obsidian://open?vault=\(name)") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     // MARK: To do
 
     @Published private(set) var tasks: [TaskItem] = []
     @Published var newTask = ""
+    /// The priority and the star the next task is added with. Both go back to nothing once it is added.
+    @Published var newTaskPriority: TaskPriority?
+    @Published var newTaskStarred = false
     /// How the list is ordered and which of it is shown. Remembered between launches.
     @Published var taskSort = TaskSort(rawValue: UserDefaults.standard.string(forKey: "OMNISTaskSort") ?? "") ?? .priority {
         didSet { UserDefaults.standard.set(taskSort.rawValue, forKey: "OMNISTaskSort") }
@@ -466,10 +540,16 @@ final class DashboardModel: ObservableObject {
     /// Adds what is in the field: one task, or a whole pasted list.
     func addTask() {
         guard let taskStore, !newTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let result = taskStore.addAll(newTask)
+        let starred = newTaskStarred
+        let result = taskStore.addAll(newTask, priority: newTaskPriority, highlighted: starred)
         newTask = ""
+        newTaskPriority = nil
+        newTaskStarred = false
+        // Minimised, a task without a star is added out of sight, so say where it went.
+        let unseen = tasksMinimised && !starred
         taskNote = result.leftOut > 0 ? "\(result.leftOut) did not fit: the list holds \(TaskStore.maxTasks)."
-            : result.added == 0 ? "Already on the list." : result.added > 1 ? "Added \(result.added)." : nil
+            : result.added == 0 ? "Already on the list." : result.added > 1 ? "Added \(result.added)\(unseen ? " to the whole list" : "")."
+            : unseen ? "Added to the whole list." : nil
         reloadTasks()
     }
 
@@ -659,14 +739,38 @@ final class DashboardModel: ObservableObject {
         if FileManager.default.fileExists(atPath: OmnisPaths.notesFile.path) { NSWorkspace.shared.open(OmnisPaths.notesFile) }
     }
 
+    static func savedFocusMinutes() -> Int {
+        let saved = UserDefaults.standard.integer(forKey: "OMNISFocusMinutes")
+        return (1...1_440).contains(saved) ? saved : 25
+    }
+
+    var focusMinutes: Int { Int(focus.length / 60) }
+
+    /// Sets how long a focus stretch is, from what was typed: "45", "45 minutes", "1h30m". False if it is not a length.
+    /// Only while the timer is stopped.
+    @discardableResult
+    func setFocusLength(_ typed: String) -> Bool {
+        guard !focus.isRunning, let minutes = ClockTools.minutes(typed) else { return false }
+        focus.length = TimeInterval(minutes * 60)
+        focusDone = false
+        UserDefaults.standard.set(minutes, forKey: "OMNISFocusMinutes")
+        return true
+    }
+
     func toggleFocus() {
         focusDone = false
+        focusRun += 1
         if focus.isRunning {
             focus.stop()
             tickTimer?.invalidate()
             tickTimer = nil
+            // Shortcuts can start a Clock timer but not stop one, so say that it is still going.
+            focusNote = clockIsTiming ? "The Clock timer is still running. Stop it in the Clock app." : nil
+            clockIsTiming = false
         } else {
             focus.start()
+            focusNote = nil
+            startClockTimer(run: focusRun)
             let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.tick() }
             }
@@ -682,9 +786,41 @@ final class DashboardModel: ObservableObject {
         tickTimer?.invalidate()
         tickTimer = nil
         focusDone = true
-        NSSound.beep()
+        // The Clock app rings for itself when it is the one timing.
+        if !clockIsTiming { NSSound.beep() }
+        clockIsTiming = false
         AccessibilityNotification.Announcement("Focus time finished").post()
     }
 
     var focusLabel: String { focus.label(now: now) }
+
+    /// Starts the same stretch in the Clock app, so it shows and rings there too.
+    private func startClockTimer(run: Int) {
+        guard let clock = clockApp else { return }
+        let minutes = focusMinutes
+        Task { [weak self] in
+            do {
+                try await clock.startTimer(minutes: minutes)
+                guard let self else { return }
+                self.audit.record(action: "focus timer", outcome: "ok")
+                // Stopped, or started again, while the Clock app was being asked: that timer is on its own now.
+                guard self.focusRun == run, self.focus.isRunning else {
+                    // Finished here already: the Clock app will ring a moment later. Otherwise it was stopped or started again.
+                    self.focusNote = self.focusRun == run && self.focusDone ? "The Clock app will ring too, in a moment."
+                        : "An earlier Clock timer is still running. Stop it in the Clock app."
+                    return
+                }
+                // Count from when the Clock app began, so the two finish together.
+                self.focus.start()
+                self.clockIsTiming = true
+            } catch {
+                guard let self else { return }
+                self.audit.record(action: "focus timer", outcome: "failed")
+                guard self.focusRun == run else { return }
+                let missing = ((error as? ToolRefusal)?.reason ?? "").contains("not set up")
+                self.focusNote = missing ? "Not in the Clock app: there is no \u{201C}\(ClockTools.timerShortcut)\u{201D} shortcut yet."
+                    : "The Clock app did not start its timer. This one still counts."
+            }
+        }
+    }
 }

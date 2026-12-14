@@ -10,6 +10,9 @@ struct ChatView: View {
     var onExpand: (() -> Void)?
     /// True when shown inside the dashboard rather than in the small window of its own.
     var embedded = false
+    /// The small window only: told how tall the ask box is while there is no conversation, so the
+    /// window can be just that tall. Nil where the window keeps its full size whatever is in it.
+    var onCompactHeight: ((CGFloat) -> Void)?
     @FocusState private var inputFocused: Bool
     @State private var showModel = false
     @State private var showEffort = false
@@ -47,9 +50,22 @@ struct ChatView: View {
                 .tint(Ink.gold)
             } else {
                 VStack(spacing: 0) {
-                    header
-                    conversation
-                    inputBar
+                    if onCompactHeight != nil, model.conversation.isEmpty {
+                        // Nothing asked yet: only the ask box. The window is as tall as this and grows with the first question.
+                        Spacer(minLength: 0)
+                        inputBar.padding(.top, 12)
+                            .fixedSize(horizontal: false, vertical: true)
+                            // The edge around the box moves the window, as the header does when there is one.
+                            .background(WindowDragArea())
+                            .background(GeometryReader { proxy in Color.clear.preference(key: CompactHeightKey.self, value: proxy.size.height) })
+                    } else {
+                        header
+                        conversation
+                        inputBar
+                    }
+                }
+                .onPreferenceChange(CompactHeightKey.self) { height in
+                    if height > 0 { onCompactHeight?(height) }
                 }
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
                 .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
@@ -375,24 +391,48 @@ struct ChatView: View {
                 .accessibilityLabel(model.webEnabled ? "Web search on" : "Web search off")
             }
 
-            SettingPill(name: "Model", value: model.usesLocal ? "Local" : model.modelChoice.title, isOpen: $showModel) {
-                StepSlider(title: "Model", choices: ModelChoice.allCases.map(\.title),
-                           index: Binding(get: { ModelChoice.allCases.firstIndex(of: model.modelChoice) ?? 0 },
-                                          set: { model.modelChoice = ModelChoice.allCases[$0] }),
-                           note: "Auto uses Haiku for ordinary questions and Sonnet for harder ones.")
+            SettingPill(name: "Model", value: model.usesLocal ? "Local" : model.chatGPT ? model.chatGPTTitle : model.modelChoice.title, isOpen: $showModel) {
+                if model.codex != nil {
+                    // Which company's models answer: Claude through Claude Code, or ChatGPT through Codex.
+                    Picker("Answers from", selection: $model.chatGPT) {
+                        Text("Claude").tag(false)
+                        Text("ChatGPT").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                     .disabled(model.usesLocal)
+                    .accessibilityLabel("Answers from Claude or ChatGPT")
+                }
+                if model.chatGPT, model.codex != nil {
+                    Picker("ChatGPT model", selection: $model.chatGPTModel) {
+                        Text("Codex\u{2019}s default").tag(String?.none)
+                        ForEach(model.chatGPTModels) { option in
+                            Text(option.title).tag(Optional(option.slug))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .disabled(model.usesLocal)
+                    Text("Answers come from ChatGPT on your plan. It gets your words and attached files, but no OMNIS tools or memory.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    StepSlider(title: "Model", choices: ModelChoice.allCases.map(\.title),
+                               index: Binding(get: { ModelChoice.allCases.firstIndex(of: model.modelChoice) ?? 0 },
+                                              set: { model.modelChoice = ModelChoice.allCases[$0] }),
+                               note: "Auto uses Haiku for ordinary questions and Sonnet for harder ones. Fable is the most capable, and uses the most of your plan.")
+                        .disabled(model.usesLocal)
+                }
                 Divider()
                 Toggle(isOn: $model.offGrid) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Off the grid").font(.system(size: 12, weight: .medium))
-                        Text("Answer on this Mac. Nothing is sent to Claude.")
+                        Text("Answer on this Mac. Nothing is sent to Claude or ChatGPT.")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
                 .toggleStyle(.switch)
                 .controlSize(.small)
             }
-            .help("Which Claude model answers. You can also type /model sonnet, or /local on.")
+            .help("Which model answers. You can also type /model fable, /chatgpt on, /chatgpt and a model\u{2019}s name, or /local on.")
 
             SettingPill(name: "Effort", value: model.usesLocal ? "\u{2013}" : model.effortChoice.title, isOpen: $showEffort) {
                 StepSlider(title: "Effort", choices: EffortChoice.allCases.map(\.title),
@@ -1155,6 +1195,12 @@ private struct SuggestionRow: View {
 }
 
 /// A transparent area that drags the window when you press and move on it.
+/// How tall the ask box is on its own.
+private struct CompactHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 private struct WindowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ nsView: NSView, context: Context) {}

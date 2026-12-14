@@ -17,8 +17,8 @@ class ClaudeToolsTests(unittest.TestCase):
             "calendar_events", "calendar_event_details", "calendar_list",
             "calendar_create_event", "calendar_update_event", "calendar_delete_event",
             "calendar_create_calendar", "calendar_rename_calendar", "calendar_delete_calendar", "project_create",
-            "reminders_list", "reminders_add", "reminders_complete", "reminders_delete", "weather_now", "clock_timer", "clock_alarm", "contacts_find", "location_now", "focus_status", "files_list", "files_find", "files_read", "files_create", "files_move", "notes_search", "notes_read", "notes_create", "notes_append", "browser_tabs", "browser_open", "browser_switch", "browser_close", "browser_read", "system_set", "system_power", "github_overview",
-            "spotify_now_playing", "spotify_control", "spotify_search", "spotify_play", "spotify_queue", "memory_remember", "memory_forget", "apps_open", "messages_send", "mail_list", "mail_read",
+            "reminders_list", "reminders_add", "reminders_complete", "reminders_delete", "weather_now", "clock_timer", "clock_alarm", "contacts_find", "location_now", "focus_status", "files_list", "files_find", "files_read", "files_create", "files_move", "vault_search", "vault_list", "vault_read", "vault_add", "vault_create", "notes_search", "notes_read", "notes_create", "notes_append", "browser_tabs", "browser_open", "browser_switch", "browser_close", "browser_read", "system_set", "system_power", "github_overview",
+            "spotify_now_playing", "spotify_control", "spotify_search", "spotify_play", "spotify_queue", "memory_remember", "memory_forget", "memory_search", "project_sessions", "project_status", "project_send", "apps_open", "messages_send", "mail_list", "mail_read",
             "photos_search", "photos_albums", "photos_show"])
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
@@ -74,7 +74,7 @@ class ClaudeToolsTests(unittest.TestCase):
                              text=True, timeout=20)
         replies = [json.loads(line) for line in out.stdout.splitlines()]
         self.assertEqual(len(replies), 1)
-        self.assertEqual((replies[0]["id"], len(replies[0]["result"]["tools"])), (5, 51))
+        self.assertEqual((replies[0]["id"], len(replies[0]["result"]["tools"])), (5, 60))
         self.assertEqual(out.stderr, "")
 
     def test_serve_reads_until_the_input_ends(self):

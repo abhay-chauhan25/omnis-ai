@@ -367,9 +367,10 @@ public struct FocusTimer: Equatable, Sendable {
         return now >= endsAt
     }
 
-    /// "25:00"
+    /// "25:00", or "1:30:00" from an hour up.
     public func label(now: Date = Date()) -> String {
         let seconds = Int(remaining(now: now).rounded(.up))
+        if seconds >= 3_600 { return String(format: "%d:%02d:%02d", seconds / 3_600, seconds % 3_600 / 60, seconds % 60) }
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 }

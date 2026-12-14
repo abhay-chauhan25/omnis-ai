@@ -4,7 +4,7 @@ import unittest
 
 from omnis_backend.service import EXIT_OK, EXIT_UNSUPPORTED_VERSION, Service
 
-HELLO = b'{"type":"hello","protocol":3}\n'
+HELLO = b'{"type":"hello","protocol":4}\n'
 
 
 def ask(request_id: str, text: str = "hello") -> bytes:
@@ -18,10 +18,10 @@ def cancel(request_id: str) -> bytes:
 class Harness:
     """Runs a Service against an in-memory reader and collects what it writes."""
 
-    def __init__(self, handler, idle_seconds=0.0):
+    def __init__(self, handler, idle_seconds=0.0, embedder=None):
         self.reader = asyncio.StreamReader()
         self.out: list[dict] = []
-        self.service = Service(self.reader, self._write, handler, idle_seconds=idle_seconds)
+        self.service = Service(self.reader, self._write, handler, idle_seconds=idle_seconds, embedder=embedder)
         self.task = asyncio.create_task(self.service.run())
 
     def _write(self, data: bytes) -> None:
@@ -69,11 +69,36 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         h.feed(HELLO + ask("r1"))
         await h.until(lambda: h.of_type("answer_done"))
         self.assertEqual(h.out[0]["type"], "hello")
-        self.assertEqual(h.out[0]["protocol"], 3)
+        self.assertEqual(h.out[0]["protocol"], 4)
         self.assertEqual([m["text"] for m in h.of_type("answer_chunk")], ["one ", "two ", "three"])
         done = h.of_type("answer_done")[0]
         self.assertEqual((done["id"], done["cancelled"], done["model"]), ("r1", False, "mock"))
         self.assertEqual(await h.close(), EXIT_OK)
+
+    async def test_embed_replies_with_one_list_of_numbers_per_text(self):
+        seen = []
+
+        async def embedder(texts, query):
+            seen.append((texts, query))
+            return "fake-embed", [[float(len(t))] for t in texts]
+
+        h = Harness(three_words, embedder=embedder)
+        h.feed(HELLO + json.dumps({"type": "embed", "id": "e1", "texts": ["ab", "abc"], "query": True}).encode() + b"\n")
+        await h.until(lambda: h.of_type("embeddings"))
+        reply = h.of_type("embeddings")[0]
+        self.assertEqual((reply["id"], reply["model"], reply["vectors"]), ("e1", "fake-embed", [[2.0], [3.0]]))
+        self.assertEqual(seen, [(["ab", "abc"], True)])
+        await h.close()
+
+    async def test_embed_without_local_models_is_an_error_for_that_request(self):
+        h = Harness(three_words)
+        h.feed(HELLO + json.dumps({"type": "embed", "id": "e1", "texts": ["ab"]}).encode() + b"\n")
+        await h.until(lambda: h.of_type("error"))
+        self.assertEqual((h.of_type("error")[0]["id"], h.of_type("error")[0]["code"]), ("e1", "model_unavailable"))
+        h.feed(HELLO + json.dumps({"type": "embed", "id": "e2", "texts": []}).encode() + b"\n")
+        await h.until(lambda: len(h.of_type("error")) == 2)
+        self.assertEqual(h.of_type("error")[1]["code"], "bad_request")
+        await h.close()
 
     async def test_ask_before_hello_is_refused(self):
         h = Harness(three_words)

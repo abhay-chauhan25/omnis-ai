@@ -60,12 +60,14 @@ public struct ClaudeConfig: Sendable {
 
     /// The only tools a session may report having. Anything else and the session is not used.
     public static func isExpected(tool: String) -> Bool {
-        tool == "WebSearch" || tool == "mcp__omnis__project_create"
+        tool == "WebSearch" || tool == "mcp__omnis__project_create" || projectSessionTools.contains(tool)
             || serviceToolPrefixes.contains { tool.hasPrefix("mcp__omnis__\($0)_") }
     }
 
     /// The services whose tools OMNIS's own tool list may contain.
-    public static let serviceToolPrefixes = ["calendar", "reminders", "github", "spotify", "photos", "mail", "messages", "browser", "apps", "memory", "weather", "clock", "contacts", "location", "focus", "files", "notes", "system", "shortcut", "server"]
+    public static let serviceToolPrefixes = ["calendar", "reminders", "github", "spotify", "photos", "mail", "messages", "browser", "apps", "memory", "weather", "clock", "contacts", "location", "focus", "files", "notes", "vault", "system", "shortcut", "server"]
+    /// Project mode's tools, named one by one: "project" alone would also let through tools that do not exist.
+    static let projectSessionTools: Set<String> = ["mcp__omnis__project_sessions", "mcp__omnis__project_status", "mcp__omnis__project_send"]
 
     public init(executable: URL, python: URL, backendDirectory: URL, workingDirectory: URL,
                 environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -208,6 +210,14 @@ public enum ClaudeError: Error, Equatable, LocalizedError {
 /// it asks this class. A calendar read is carried out here and the text
 /// handed back. A calendar change is turned into a preview for the window;
 /// nothing in this class can alter the calendar.
+/// Set once, read from any thread: whether whoever asked has stopped listening.
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
+}
+
 public final class ClaudeService: @unchecked Sendable {
     private let config: ClaudeConfig
     private let tools: CalendarTools
@@ -252,6 +262,11 @@ public final class ClaudeService: @unchecked Sendable {
     private var needsHistory = true
     /// What the user has asked OMNIS to remember, read each time a session starts.
     public var memory: (@Sendable () -> [String])?
+    /// Remembered things and named notes that may matter for one question, beyond what the session started with.
+    /// Looked up before the question is sent; `personal` is true when one of them is private.
+    public var recall: (@Sendable (_ question: String, _ already: Set<String>) async -> Recalled)?
+    /// What this session was told at its start, so the same thing is not passed again with a question.
+    private var sessionMemory: Set<String> = []
     private var idleTimer: DispatchWorkItem?
     private var silenceTimer: DispatchWorkItem?
     private var usage = UsageWindows()
@@ -364,25 +379,44 @@ public final class ClaudeService: @unchecked Sendable {
     public func ask(_ request: ClaudeRequest) -> AsyncThrowingStream<AnswerEvent, Error> {
         let id = UUID()
         return AsyncThrowingStream { continuation in
+            let stopped = StopFlag()
             continuation.onTermination = { [weak self] reason in
-                if case .cancelled = reason { self?.queue.async { self?.abandon(id) } }
-            }
-            queue.async {
-                guard self.active == nil else {
-                    continuation.finish(throwing: ClaudeError.busy)
-                    return
-                }
-                var question = Active(id: id, request: request, continuation: continuation, started: Date())
-                question.sensitive = request.sensitive || !request.attachments.isEmpty
-                question.consent = request.searchConsent
-                self.active = question
-                self.idleTimer?.cancel()
-                do {
-                    try self.send(request)
-                } catch {
-                    self.finish(throwing: error)
+                if case .cancelled = reason {
+                    stopped.set()
+                    self?.queue.async { self?.abandon(id) }
                 }
             }
+            // What memory adds is looked up first: finding it by meaning may take a moment.
+            guard case .assistant = config.profile, let recall, !request.text.isEmpty else {
+                queue.async { self.begin(id, request, Recalled(), continuation, stopped) }
+                return
+            }
+            let already = queue.sync { sessionMemory.isEmpty ? Set(memory?() ?? []) : sessionMemory }
+            Task {
+                let found = await recall(request.text, already)
+                guard !stopped.isSet else { return }
+                self.queue.async { self.begin(id, request, found, continuation, stopped) }
+            }
+        }
+    }
+
+    private func begin(_ id: UUID, _ request: ClaudeRequest, _ recalled: Recalled,
+                       _ continuation: AsyncThrowingStream<AnswerEvent, Error>.Continuation, _ stopped: StopFlag) {
+        // Stopped while memory was being looked up: nothing is sent.
+        guard !stopped.isSet else { return }
+        guard active == nil else {
+            continuation.finish(throwing: ClaudeError.busy)
+            return
+        }
+        var question = Active(id: id, request: request, continuation: continuation, started: Date())
+        question.sensitive = request.sensitive || !request.attachments.isEmpty
+        question.consent = request.searchConsent
+        active = question
+        idleTimer?.cancel()
+        do {
+            try send(request, recalled: recalled)
+        } catch {
+            finish(throwing: error)
         }
     }
 
@@ -431,7 +465,10 @@ public final class ClaudeService: @unchecked Sendable {
         child.executableURL = config.executable
         let prompt: String
         switch config.profile {
-        case .assistant: prompt = ClaudePrompt.system(memory: memory?() ?? [])
+        case .assistant:
+            let remembered = memory?() ?? []
+            sessionMemory = Set(remembered)
+            prompt = ClaudePrompt.system(memory: remembered)
         case .advisor(_, let project): prompt = ClaudePrompt.advisor(project: project)
         }
         child.arguments = config.arguments(model: request.model, effort: request.effort, systemPrompt: prompt)
@@ -509,7 +546,7 @@ public final class ClaudeService: @unchecked Sendable {
 
     // MARK: Sending
 
-    private func send(_ request: ClaudeRequest) throws {
+    private func send(_ request: ClaudeRequest, recalled found: Recalled = Recalled()) throws {
         if process == nil {
             try start(for: request)
         } else {
@@ -524,14 +561,23 @@ public final class ClaudeService: @unchecked Sendable {
                 sessionEffort = request.effort
             }
         }
-        try write(["type": "user", "message": ["role": "user", "content": Self.content(for: request, withHistory: needsHistory)]])
+        // Remembered things that fit this question and were not given at the start of the session.
+        var recalled = found
+        recalled.lines.removeAll { sessionMemory.contains($0) }
+        if recalled.personal {
+            // Something private is now in the chat: a web search asks first, as for anything personal.
+            personalDataHandler?()
+        }
+        // A note may hold text from elsewhere: a web search from this message asks first.
+        if recalled.sensitive { active?.sensitive = true }
+        try write(["type": "user", "message": ["role": "user", "content": Self.content(for: request, withHistory: needsHistory, recalled: recalled)]])
         needsHistory = false
         watchForSilence()
     }
 
     /// The message as Claude receives it: earlier turns if this is a new
     /// session partway through a chat, then any files, then the question.
-    static func content(for request: ClaudeRequest, withHistory: Bool) -> [[String: Any]] {
+    static func content(for request: ClaudeRequest, withHistory: Bool, recalled: Recalled = Recalled()) -> [[String: Any]] {
         var blocks: [[String: Any]] = []
         if withHistory, !request.history.isEmpty {
             let lines = request.history.map { turn in
@@ -557,6 +603,8 @@ public final class ClaudeService: @unchecked Sendable {
             }
         }
         let question = request.text.isEmpty && !request.attachments.isEmpty ? "What is in the attached file?" : request.text
+        if !recalled.lines.isEmpty { blocks.append(["type": "text", "text": ClaudePrompt.recalled(recalled.lines)]) }
+        for note in recalled.notes { blocks.append(["type": "text", "text": ClaudePrompt.namedNote(note)]) }
         if let style = request.spokenStyle, !style.isEmpty { blocks.append(["type": "text", "text": style]) }
         blocks.append(["type": "text", "text": question])
         return blocks

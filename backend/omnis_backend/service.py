@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from . import protocol
 from .handlers import MOCK_MODEL
@@ -18,6 +18,8 @@ from .models import AnswerError, AnswerInfo, ToolRequest
 # one AnswerInfo describing what answered.
 Handler = Callable[[str, str, bool, list, list, dict], AsyncIterator["str | AnswerInfo | ToolRequest"]]
 Writer = Callable[[bytes], None]
+# Turns texts into numbers standing for their meaning: (texts, is a query) -> (model, vectors).
+Embedder = Callable[[list, bool], Awaitable[tuple[str, list]]]
 
 EXIT_OK = 0
 EXIT_UNSUPPORTED_VERSION = 2
@@ -37,12 +39,14 @@ class Service:
         handler: Handler,
         idle_seconds: float = 300.0,
         model_name: str = MOCK_MODEL,
+        embedder: Embedder | None = None,
     ):
         self._reader = reader
         self._write = write
         self._handler = handler
         self._idle_seconds = idle_seconds
         self._model_name = model_name
+        self._embedder = embedder
         self._tasks: dict[str, asyncio.Task[None]] = {}
         # (request id, call id) -> the future the handler is waiting on.
         self._tool_waiters: dict[tuple[str, str], asyncio.Future] = {}
@@ -161,6 +165,9 @@ class Service:
         if request_id in self._tasks:
             self._send(protocol.error("bad_request", "request id is already in use", request_id))
             return
+        if kind == "embed":
+            self._tasks[request_id] = asyncio.create_task(self._embed(request_id, message["texts"], message["query"]))
+            return
         self._tasks[request_id] = asyncio.create_task(
             self._answer(
                 request_id, message["text"], message.get("route", "auto"),
@@ -168,6 +175,22 @@ class Service:
                 message.get("attachments", []), message.get("options", {}),
             )
         )
+
+    async def _embed(self, request_id: str, texts: list, query: bool) -> None:
+        try:
+            if self._embedder is None:
+                raise AnswerError("model_unavailable", "Finding things by meaning needs the models on this Mac.")
+            model, vectors = await self._embedder(texts, query)
+            self._send(protocol.embeddings(request_id, model, vectors))
+        except asyncio.CancelledError:
+            self._send(protocol.error("cancelled", "stopped", request_id))
+        except AnswerError as exc:
+            self._send(protocol.error(exc.code, exc.message, request_id))
+        except Exception as exc:  # a bug must not take the service down
+            self._send(protocol.error("internal", type(exc).__name__, request_id))
+        finally:
+            self._tasks.pop(request_id, None)
+            self._touch()
 
     async def _answer(
         self, request_id: str, text: str, route: str, web: bool, history: list, attachments: list,

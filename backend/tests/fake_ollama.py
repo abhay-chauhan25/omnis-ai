@@ -72,6 +72,10 @@ class FakeOllama:
                 await self._plain(writer, 200, {"done": True})
             elif path == "/api/chat":
                 await self._chat(writer)
+            elif path == "/api/embed":
+                # A made-up meaning: the text's length and its count of the letter e.
+                texts = (body or {}).get("input", [])
+                await self._plain(writer, 200, {"embeddings": [[float(len(t)), float(t.count("e")), 1.0] for t in texts]})
             else:
                 await self._plain(writer, 404, {"error": "not found"})
         except (ConnectionError, asyncio.IncompleteReadError):

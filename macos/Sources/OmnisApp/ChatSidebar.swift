@@ -314,17 +314,27 @@ struct MemoryPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("MEMORY").font(.mono(11)).tracking(1.5).foregroundStyle(Ink.muted)
-                Text("OMNIS keeps these in mind in every chat. Nothing is added unless you put it here or approve it. The list is kept on this Mac and is passed to Claude with your questions.")
+                Text("What OMNIS knows about you. You can add, change or remove any line. With your Obsidian vault chosen, OMNIS also learns from your own words in chats; personal things wait here for you to keep. It is passed to Claude, or the model on this Mac, with your questions.")
                     .font(.system(size: 12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
             }
-            if model.memoryFacts.isEmpty {
+            let waiting = model.memoryFacts.filter { $0.place == .waiting }
+            let used = model.memoryFacts.filter { $0.place.isUsed }
+            if !waiting.isEmpty {
+                // Learned but personal: nothing here is used until the user keeps it.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("WAITING FOR YOU").font(.mono(10)).tracking(1).foregroundStyle(Ink.gold)
+                    ForEach(waiting) { fact in waitingRow(fact) }
+                }
+                .padding(.bottom, 6)
+            }
+            if used.isEmpty {
                 Text("Nothing is remembered yet. Add something below, or say \u{201C}remember that\u{2026}\u{201D} in a chat.")
                     .font(.system(size: 12)).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 10)
             } else {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(model.memoryFacts) { fact in factRow(fact) }
+                        ForEach(used) { fact in factRow(fact) }
                     }
                 }
                 .frame(maxHeight: 300)
@@ -346,8 +356,9 @@ struct MemoryPanel: View {
             if let notice = model.notice {
                 Text(notice).font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+            organiseRow
             HStack {
-                Text("\(model.memoryFacts.count) of \(MemoryStore.maxFacts)").font(.mono(10)).foregroundStyle(Ink.faint)
+                Text("\(used.count) in use").font(.mono(10)).foregroundStyle(Ink.faint)
                 Spacer()
                 if !model.memoryFacts.isEmpty {
                     Button("Forget everything\u{2026}") { confirmClear = true }
@@ -374,6 +385,52 @@ struct MemoryPanel: View {
         if model.remember(text) { draft = "" }
     }
 
+    /// Notes about one thing each, proposed from what is remembered: read in Obsidian, then applied or discarded here.
+    @ViewBuilder private var organiseRow: some View {
+        if model.proposedNotes > 0 {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(model.proposedNotes) PROPOSED NOTES").font(.mono(10)).tracking(1).foregroundStyle(Ink.gold)
+                Text("In OMNIS/Proposed in your vault. Read or edit them in Obsidian first. Apply makes each note, or adds to the end of one you already have.")
+                    .font(.system(size: 11)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 12) {
+                    Button("Open in Obsidian") { model.openProposedNotes() }
+                    Button("Apply") { model.applyProposedNotes() }.foregroundStyle(Ink.gold)
+                    Button("Discard") { model.discardProposedNotes() }
+                }
+                .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.text)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.04)))
+        } else if model.memoryInVault {
+            HStack(spacing: 8) {
+                Button(model.organising ? "Organising\u{2026}" : "Organise into notes") { model.organiseMemory() }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.gold)
+                    .disabled(model.organising)
+                    .help("Claude groups what is remembered into a note for each project, class, person and topic, for you to review. Private lines are not sent.")
+                Spacer()
+            }
+        }
+    }
+
+    /// Something learned that is personal: Keep files it as private, Dismiss forgets it.
+    private func waitingRow(_ fact: MemoryFact) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(fact.text).font(.system(size: 13)).foregroundStyle(Ink.text).fixedSize(horizontal: false, vertical: true)
+                if let source = fact.source { Text(source).font(.system(size: 10.5)).foregroundStyle(Ink.faint).lineLimit(1) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Keep") { model.approveMemory(fact.id) }
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.gold)
+                .help("Keep it as private: used only when a question is about it").accessibilityLabel("Keep: \(fact.text)")
+            Button("Dismiss") { model.forget(fact.id) }
+                .font(.system(size: 11)).foregroundStyle(Ink.muted).accessibilityLabel("Dismiss: \(fact.text)")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.gold.opacity(0.08)))
+    }
+
     @ViewBuilder private func factRow(_ fact: MemoryFact) -> some View {
         if editing == fact.id {
             TextField("", text: $editText, axis: .vertical)
@@ -397,8 +454,19 @@ struct MemoryPanel: View {
         } else {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Circle().fill(Ink.gold.opacity(0.8)).frame(width: 4, height: 4).offset(y: -3)
-                Text(fact.text).font(.system(size: 13)).foregroundStyle(Ink.text).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(fact.text).font(.system(size: 13)).foregroundStyle(Ink.text).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    if fact.isGuess || fact.source != nil || fact.place == .personal {
+                        Text([fact.isGuess ? "guess" : nil, fact.place == .personal ? "private" : nil, fact.source].compactMap { $0 }.joined(separator: " \u{00B7} "))
+                            .font(.system(size: 10.5)).foregroundStyle(Ink.faint).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if fact.isGuess {
+                    Button { model.confirmMemory(fact.id) } label: { Image(systemName: "checkmark").font(.system(size: 11)) }
+                        .help("That's right: keep it as a fact").accessibilityLabel("Confirm: \(fact.text)")
+                }
                 Button {
                     editText = fact.text
                     editing = fact.id

@@ -7,8 +7,8 @@ from omnis_backend import protocol
 class DecodeClientTests(unittest.TestCase):
     def test_hello(self):
         self.assertEqual(
-            protocol.decode_client(b'{"type":"hello","protocol":3}'),
-            {"type": "hello", "protocol": 3},
+            protocol.decode_client(b'{"type":"hello","protocol":4}'),
+            {"type": "hello", "protocol": protocol.PROTOCOL_VERSION},
         )
 
     def test_ask(self):

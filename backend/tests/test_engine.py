@@ -32,6 +32,27 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
     def chats(self):
         return [body for _, path, body in self.fake.requests if path == "/api/chat"]
 
+    async def test_embedding_words_a_question_as_a_search_and_lines_as_they_are(self):
+        model, vectors = await self.engine.embed(["Studies biology", "Likes tea"], query=False)
+        self.assertEqual(model, "qwen3-embedding:0.6b")
+        self.assertEqual(vectors, [[15.0, 1.0, 1.0], [9.0, 2.0, 1.0]])
+        await self.engine.embed(["another project"], query=True)
+        bodies = [body for _, path, body in self.fake.requests if path == "/api/embed"]
+        self.assertEqual(bodies[0]["input"], ["Studies biology", "Likes tea"])
+        self.assertEqual(bodies[0]["keep_alive"], "120s")
+        self.assertTrue(bodies[1]["input"][0].startswith("Instruct: ") and bodies[1]["input"][0].endswith("Query: another project"))
+
+    async def test_an_unreadable_embedding_reply_is_an_error(self):
+        self.fake.status = 200
+        original = self.fake._plain
+
+        async def broken(writer, status, value):
+            await original(writer, status, {"embeddings": [[1.0]]} if "embeddings" in value else value)
+
+        self.fake._plain = broken
+        with self.assertRaises(OllamaError):
+            await self.engine.embed(["one", "two"], query=False)
+
     async def test_light_request_uses_the_small_model_and_reports_usage(self):
         text, info = await collect(self.engine.answer("What is the capital of France?"))
         self.assertEqual(text, "Paris is the capital.")
@@ -912,7 +933,7 @@ class ServiceWithEngineTests(unittest.IsolatedAsyncioTestCase):
             service = Service(reader, lambda data: out.extend(json.loads(l) for l in data.splitlines()),
                               engine.answer, idle_seconds=0)
             task = asyncio.create_task(service.run())
-            reader.feed_data(b'{"type":"hello","protocol":3}\n{"type":"ask","id":"a","text":"hi"}\n')
+            reader.feed_data(b'{"type":"hello","protocol":4}\n{"type":"ask","id":"a","text":"hi"}\n')
             while not any(m["type"] == "answer_done" for m in out):
                 await asyncio.sleep(0.01)
             done = next(m for m in out if m["type"] == "answer_done")

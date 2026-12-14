@@ -152,6 +152,8 @@ public final class FolderTools: AssistantTools, @unchecked Sendable {
                 throw ToolRefusal("say where inside the user's folder the new file goes, with its name")
             }
             guard !files.fileExists(atPath: place.path) else { throw ToolRefusal("a file with that name is already there, and OMNIS does not write over files. Pick another name") }
+            // The vault's OMNIS folder holds what OMNIS remembers; only OMNIS's own code writes there.
+            guard !Vault.isOwnPlace(place) else { throw ToolRefusal("that folder belongs to OMNIS's memory, and files are not made in it") }
             guard files.fileExists(atPath: place.deletingLastPathComponent().path) else { throw ToolRefusal("the folder for that file does not exist") }
             guard !Self.looksSecret(place), !text.isEmpty, text.count <= Self.mostNewCharacters else { throw ToolRefusal("that file cannot be made: it needs some text, not too long, and an ordinary name") }
             let name = shown(place, in: root)
@@ -166,6 +168,7 @@ public final class FolderTools: AssistantTools, @unchecked Sendable {
             guard (try? from.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { throw ToolRefusal("only single files are moved, not folders") }
             guard !Self.looksSecret(from), !Self.looksSecret(to) else { throw ToolRefusal("files that usually hold passwords or keys are not moved, and nothing is given such a name") }
             guard !files.fileExists(atPath: to.path) else { throw ToolRefusal("something is already at that place, and OMNIS does not write over files") }
+            guard !Vault.isOwnPlace(to), !Vault.isOwnPlace(from) else { throw ToolRefusal("that folder belongs to OMNIS's memory, and files are not moved in or out of it") }
             guard files.fileExists(atPath: to.deletingLastPathComponent().path) else { throw ToolRefusal("the folder to move it into does not exist") }
             return .proposal(ActionProposal(service: service, kind: "move_file", heading: "Move file", title: shown(from, in: root),
                                             rows: [ChangeRow("To", shown(to, in: root))], confirmLabel: "Move",

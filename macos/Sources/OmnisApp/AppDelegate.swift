@@ -6,6 +6,8 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var chat: ChatWindowController!
+    private var learnTimer: Timer?
+    private var projectNotifier: ProjectNotifier?
     private var chatModel: ChatModel?
     private var hotKey: HotKey?
     private var listenKey: HotKey?
@@ -132,11 +134,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         services.append(FocusTools())
         services.append(FolderTools())
         services.append(NotesTools())
+        services.append(VaultTools())
         services.append(BrowserTools(running: { name in
             let id = name == "Safari" ? "com.apple.Safari" : "com.google.Chrome"
             return !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
         }))
         services.append(SystemTools())
+        // Project mode's Claude Code sessions: what they did, and sending the next prompt after the user confirms it.
+        let projectBridge = ProjectBridge()
+        let gitForProjects = Commands.find("git")
+        services.append(ProjectTools(provider: projectBridge, changedFiles: { folder in
+            guard let git = gitForProjects else { return [] }
+            return await ProjectFiles.changed(in: folder, git: git)
+        }))
         // The user's own added connections. Not while pictures are being drawn or a rehearsal is run.
         let connectionStore = AppEnvironment.renderChat == nil && AppEnvironment.voiceRehearsal == nil ? ConnectionStore(file: OmnisPaths.connectionsFile) : nil
         if let connectionStore { services.append(ShortcutConnectionTools(store: connectionStore)) }
@@ -158,14 +168,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let sampleFolder = AppEnvironment.renderChat?.appendingPathComponent("sample", isDirectory: true)
         let chatStore: ChatStore? = AppEnvironment.voiceRehearsal != nil ? nil
             : ChatStore(folder: sampleFolder?.appendingPathComponent("chats", isDirectory: true) ?? OmnisPaths.chatsFolder)
-        let memoryStore = MemoryStore(file: sampleFolder?.appendingPathComponent("memory.json") ?? OmnisPaths.memoryFile)
+        // With an Obsidian vault chosen, the list is a note in it that the user can edit; otherwise a file of OMNIS's own.
+        let sampleMemory = sampleFolder?.appendingPathComponent("memory.json")
+        let memoryStore = MemoryStore(place: { sampleMemory ?? Vault.configured().map(Vault.memoryFile(in:)) ?? OmnisPaths.memoryFile })
+        // Remembered things found by meaning, through the small embedding model on this Mac. Not while drawing pictures or rehearsing.
+        let everyday = AppEnvironment.renderChat == nil && AppEnvironment.voiceRehearsal == nil
+        let memoryIndex = everyday ? backend.map { MemoryIndex(file: MemoryIndex.defaultFile, reader: $0) } : nil
+        let memoryRecall = MemoryRecall(store: memoryStore, index: memoryIndex, vault: { everyday ? Vault.configured() : nil })
         // A model can only ask for something to be remembered: the user's click on the preview is what keeps it.
-        services.append(MemoryTools(store: memoryStore))
+        services.append(MemoryTools(store: memoryStore, search: { query in await memoryRecall.search(query) }))
         // Only the add-ons chosen at setup are offered. The core is always there.
         let features = Features.load()
         services = services.filter { features.allows(service: $0.service) }
         claude = AppEnvironment.claudeConfig().map { ClaudeService(config: $0, tools: tools, projects: planner, services: services) }
         claude?.memory = { memoryStore.promptLines() }
+        claude?.recall = { question, already in await memoryRecall.recall(for: question, skipping: already) }
         // Changing the calendar goes through the chat model, on the user's click.
         let energyLedger = EnergyLedger(file: OmnisPaths.energyFile)
         let model = ChatModel(backend: backend, audit: audit, calendarWriter: calendar, claude: claude,
@@ -173,12 +190,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               store: chatStore, memory: memoryStore)
         // A rehearsal is not real use, so it adds nothing to the day's energy.
         if AppEnvironment.voiceRehearsal == nil { model.energyLedger = energyLedger }
+        if everyday { model.memoryRecall = memoryRecall }
         chatModel = model
         chat = ChatWindowController(model: model)
         // The dashboard is the main window. A question typed there is answered in the chat window.
         let dashboardModel = DashboardModel(chat: model, calendar: calendar, claude: claude, audit: audit,
                                             openChat: { [weak self] in self?.chat.show() })
         projectMode = ProjectModeModel(chat: model, claudeConfig: AppEnvironment.claudeConfig(), audit: audit)
+        projectBridge.model = projectMode
+        if everyday {
+            let notifier = ProjectNotifier()
+            projectNotifier = notifier
+            notifier.open = { [weak self] tab in
+                guard let self else { return }
+                self.dashboard.show()
+                self.projectMode.isActive = true
+                self.projectMode.activate(tab)
+            }
+            projectMode.notify = { title, body, tab in notifier.post(title: title, body: body, tab: tab) }
+            projectMode.isWatching = { [weak self] tab in
+                guard let self else { return false }
+                return NSApp.isActive && (self.dashboard?.isVisible ?? false) && self.projectMode.isActive && self.projectMode.currentTab?.id == tab
+            }
+            // A project note's entry is written by Claude Haiku, unless answers stay on this Mac, it is offline,
+            // or the plan is past the share kept for the user's own work; then the record itself is used.
+            if let config = AppEnvironment.claudeConfig() {
+                projectMode.writeEntry = { record in
+                    let allowed = await MainActor.run { !model.usesLocal && !model.isOffline && model.limits.hit(by: model.usage) == nil }
+                    guard allowed else { return nil }
+                    return try? await ClaudeOneShot.ask(config, instructions: ProjectNotes.instructions, text: record)
+                }
+            }
+        }
         // The small window can hand its conversation to the dashboard, where there is room for it.
         chat.onExpand = { [weak self] in
             guard let self else { return }
@@ -247,7 +290,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dashboardModel.serverStore = serverStore
         dashboardModel.serverRunner = serverRunner
         model.toolServerNames = { serverStore?.all().map(\.name) ?? [] }
-        if AppEnvironment.renderChat == nil, AppEnvironment.voiceRehearsal == nil { dashboardModel.taskStore = TaskStore(file: OmnisPaths.tasksFile) }
+        if AppEnvironment.renderChat == nil, AppEnvironment.voiceRehearsal == nil {
+            dashboardModel.taskStore = TaskStore(file: OmnisPaths.tasksFile)
+            // The focus timer also starts a timer in the Clock app, when timers and alarms are switched on.
+            if features.allows(service: "clock") { dashboardModel.clockApp = ClockTools() }
+        }
+        // "Add ... to my inbox" by voice: a line on the end of the vault's Inbox note.
+        voice.addToInbox = { [weak self] thought in
+            guard let root = Vault.chosen() else { return "There is no Obsidian vault chosen yet. Choose one in the dashboard's System panel." }
+            do {
+                try Vault.addToInbox(thought, root: root)
+                self?.audit.record(action: "inbox_add", outcome: "ok", detail: "by voice")
+                return "Added to your inbox."
+            } catch {
+                self?.audit.record(action: "inbox_add", outcome: "failed", detail: "by voice")
+                return "I could not add that to your inbox."
+            }
+        }
+        // Learning from finished chats: not while drawing pictures or rehearsing. A pass soon after opening, then every 15 minutes.
+        if AppEnvironment.renderChat == nil, AppEnvironment.voiceRehearsal == nil {
+            model.learnedChats = LearnedChats(file: OmnisPaths.learnedChatsFile)
+            model.learnWithClaude = AppEnvironment.claudeConfig()
+            // What is remembered is indexed by meaning on the same rhythm; only what changed is read again.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak model] in
+                model?.learnFromChats()
+                Task { await memoryRecall.refresh() }
+            }
+            learnTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak model] _ in
+                Task { @MainActor in model?.learnFromChats() }
+                Task { await memoryRecall.refresh() }
+            }
+            learnTimer?.tolerance = 120
+        }
         voice.addTask = { [weak dashboardModel] task in
             guard let dashboardModel, dashboardModel.taskStore?.add(task) == true else { return false }
             dashboardModel.reloadTasks()
@@ -288,7 +362,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         let count = projectMode.runningCount
         alert.messageText = count == 1 ? "A Claude Code session is still running" : "\(count) Claude Code sessions are still running"
-        alert.informativeText = "Quitting OMNIS ends them. Their work so far is kept, and you can pick a session up again with \u{201C}Resume the last one\u{201D}."
+        alert.informativeText = "Quitting OMNIS ends them. Their work so far is kept, and their tabs come back the next time you open project mode: click one to pick it up where it stopped."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel

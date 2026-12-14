@@ -94,6 +94,20 @@ import Testing
         #expect(store.addAll(many) == (TaskStore.maxTasks - 4, 4))
     }
 
+    @Test func aTaskCanBeAddedWithAPriorityAndAStar() {
+        let (store, file) = store()
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(store.addAll("call the bank", priority: .high, highlighted: true) == (1, 0))
+        // A priority written with the task wins; a task pasted as finished is not starred.
+        #expect(store.addAll("low: tidy desk\n- [x] old thing\nplain", priority: .critical, highlighted: true) == (3, 0))
+        let all = Dictionary(uniqueKeysWithValues: store.tasks().map { ($0.text, $0) })
+        #expect(all["call the bank"]?.priority == .high && all["call the bank"]?.highlighted == true)
+        #expect(all["tidy desk"]?.priority == .low && all["plain"]?.priority == .critical)
+        #expect(all["old thing"]?.highlighted == false && all["plain"]?.highlighted == true)
+        #expect(store.addAll("nothing chosen") == (1, 0))
+        #expect(store.tasks().first { $0.text == "nothing chosen" }.map { $0.priority == nil && !$0.highlighted } == true)
+    }
+
     @Test func aTasksWordsCanBeChanged() {
         let (store, file) = store()
         defer { try? FileManager.default.removeItem(at: file) }
@@ -186,6 +200,18 @@ import Testing
             await seen.add(arguments, input)
             return CommandResult(status: status, output: output)
         })
+    }
+
+    @Test func theDashboardCanStartAClockTimer() async throws {
+        let seen = Seen()
+        try await tools(seen).startTimer(minutes: 45)
+        let calls = await seen.calls
+        #expect(calls.count == 1 && calls[0].input == "45" && calls[0].arguments.prefix(2) == ["run", ClockTools.timerShortcut])
+        await #expect(throws: ToolRefusal.self) { try await tools(seen).startTimer(minutes: 0) }
+        await #expect(throws: ToolRefusal.self) { try await tools(seen).startTimer(minutes: 1_441) }
+        #expect(await seen.calls.count == 1)
+        do { try await tools(Seen(), status: 1, output: "Couldn't find shortcut").startTimer(minutes: 5); Issue.record("should refuse") }
+        catch let refusal as ToolRefusal { #expect(refusal.reason.contains("not set up")) }
     }
 
     @Test func lengthsAndTimesAreReadStrictly() {

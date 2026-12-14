@@ -26,6 +26,9 @@ public enum Outbound {
         public var spotifyConnected = false
         public var gitHub = false
         public var weather = true
+        /// True while chats are answered by ChatGPT, and whether the Codex tool it goes through is installed.
+        public var chatGPT = false
+        public var codexInstalled = false
         /// The names of the tool servers the user has added.
         public var toolServers: [String] = []
         public init() {}
@@ -45,9 +48,14 @@ public enum Outbound {
         let claudeState = !settings.claudeSetUp ? "not set up" : none ?? (settings.answeringOnThisMac ? "off, answering on this Mac" : "on")
         var rows = [
             Row(id: "claude", name: "Claude",
-                sends: "Your question, the chat so far, what you asked OMNIS to remember, files and pictures you attach or ask it to look at, and anything read for the answer: calendar, reminders, email, the weather, GitHub, contacts, notes, files in your folder, web pages in your browser, and where you are. Unread email also goes to it for the dashboard's Mail panel.",
+                sends: "Your question, the chat so far, what you asked OMNIS to remember, files and pictures you attach or ask it to look at, and anything read for the answer: calendar, reminders, email, the weather, GitHub, contacts, notes, files in your folder, web pages in your browser, and where you are, plus the remembered lines and vault notes that match the question. Unread email also goes to it for the dashboard's Mail panel. A few minutes after a chat ends, your own words in it go to Claude to pick out things worth remembering; a chat kept on this Mac is read by the model on this Mac instead. \u{201C}Organise into notes\u{201D} sends the remembered list.",
                 state: claudeState, active: claudeState == "on",
                 uses: count { $0.action == "ask" && ($0.detail ?? "").contains("route claude") }),
+            Row(id: "chatgpt", name: "ChatGPT",
+                sends: "Only in chats you switch to ChatGPT: your question, the chat's earlier turns and files you attach, to OpenAI through its Codex tool on your ChatGPT plan. Nothing OMNIS remembers or reads for you. Not used in a chat that holds something personal.",
+                state: !settings.codexInstalled ? "not installed" : none ?? (settings.chatGPT ? "on" : "off"),
+                active: settings.codexInstalled && settings.chatGPT && !settings.offline,
+                uses: count { $0.action == "ask" && ($0.detail ?? "").contains("route chatgpt") }),
             Row(id: "web", name: "Web search",
                 sends: "The search words, to search engines, and the addresses of the pages that are read. Asked first in a chat that holds something personal.",
                 state: none ?? (settings.webSearch ? "on" : "off"), active: settings.webSearch && !settings.offline,
@@ -73,7 +81,7 @@ public enum Outbound {
                 state: "only when you confirm", active: true,
                 uses: count { $0.action == "messages_change" }),
             Row(id: "project", name: "Project mode",
-                sends: "Claude Code runs in the project's folder on your plan: it sends Claude whatever it reads there while you work.",
+                sends: "Claude Code runs in the project's folder on your plan: it sends Claude whatever it reads there while you work. When a session finishes, its record goes to Claude to write the project's note in your vault, unless answers stay on this Mac.",
                 state: settings.claudeSetUp ? (none ?? "when you open a project") : "not set up", active: settings.claudeSetUp && !settings.offline,
                 uses: count { $0.action == "project_mode" }),
             Row(id: "apple", name: "Calendar, Reminders, Mail",
@@ -96,6 +104,7 @@ public enum Outbound {
         "OMNIS's own voice",
         "Answers written by the model on this Mac",
         "Saved chats, your to-do list, and the list of what OMNIS remembers",
+        "Finding remembered things by meaning, done by a model on this Mac",
         "The record of what OMNIS did, and its energy figures",
     ]
 

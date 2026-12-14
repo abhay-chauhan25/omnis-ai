@@ -1,6 +1,6 @@
 # OMNIS
 
-A personal assistant for your Mac. It opens your apps and projects, answers questions with Claude, works with your calendar, reminders, mail and notes, and can talk. It runs on your Mac, on your own accounts.
+A personal assistant for your Mac. It opens your apps and projects, answers questions with Claude or ChatGPT, works with your calendar, reminders, mail and notes, remembers what matters to you, and can talk. It runs on your Mac, on your own accounts.
 
 ![The OMNIS dashboard: today's events, a to-do list with priorities, mail summaries, an ask box, apps to launch, and panels showing what the Mac is doing and what leaves it](docs/images/dashboard.png)
 
@@ -15,8 +15,10 @@ OMNIS is built around one rule: **a model can only ask.** OMNIS on your Mac does
 - A panel at the MacBook's notch: rest the pointer there for your next event, reminders due today, what is playing, and a box to ask from. It also shows a voice conversation as it happens, and anything waiting for your click
 - Opening apps and projects by name
 - Calendar and Reminders: read, add and change, each change after a preview you confirm
-- A to-do list with priorities
-- A short list of things it remembers about you, each one approved by you
+- A to-do list with priorities, and a focus timer
+- Memory that learns: after a chat it keeps a few things you said about yourself, waits for your OK on anything sensitive, and brings the right ones to each question, found by meaning
+- A choice of model: Claude (Auto, Haiku, Sonnet, Opus or Fable, as your plan allows), or ChatGPT on your own ChatGPT plan
+- Project mode: Claude Code sessions for your projects in tabs, with a Mac notification when one finishes or needs you
 
 **Add-ons you choose at setup**
 
@@ -28,6 +30,7 @@ OMNIS is built around one rule: **a model can only ask.** OMNIS on your Mac does
 | Messages | Sends a text you confirm |
 | Contacts, Photos, Notes | Look up a person, find photos, read and add to notes |
 | Files | Reads files in one folder you pick |
+| Obsidian vault | Keeps what OMNIS remembers as a note you can edit, searches and reads your notes, takes brain dumps into your Inbox, and keeps a running note for each project |
 | Safari and Chrome | Lists and opens tabs, reads the page you are on |
 | Spotify, GitHub | Plays music; shows what is waiting for you |
 | Timers, alarms, weather | Through three shortcuts you make |
@@ -40,6 +43,28 @@ OMNIS is built around one rule: **a model can only ask.** OMNIS on your Mac does
 ![The chat view: saved chats on the left, a conversation on the right, with a reminder that was confirmed](docs/images/chat.png)
 
 Chats are saved on your Mac and can be searched, pinned and renamed. Each answer says which model wrote it.
+
+### Memory
+
+What OMNIS remembers is a list you can read and change. With the Obsidian vault add-on it is a note, `OMNIS/Memory.md`, that you edit in Obsidian like any other.
+
+- **It learns.** A few minutes after a chat ends, it reads what you said and keeps up to five facts about you. Sensitive ones wait for you to press Keep, and every change is written down in `OMNIS/Changes.md`.
+- **It finds things by meaning.** A small model on your Mac matches your question to what it remembers, so "another project" can bring back how you like projects done.
+- **It knows your notes by name.** Mention a note in Projects, People or Topics, by its name or one of its `aliases`, and that note comes with your question. A note marked `private: true` keeps the chat from searching the web without asking.
+- **Organise into notes** has Claude group the remembered list into proposed notes. You read them in Obsidian, then apply or discard them. Applying only ever adds to your notes.
+
+### Project mode
+
+Open a project and OMNIS starts Claude Code in it, beside a chat about that project.
+
+- One tab strip holds every session across your projects; **+ New** starts another in any project. Tabs open when you quit come back paused and resume where they left off when clicked.
+- When a session finishes or stops to ask you something, its tab changes colour and your Mac shows a notification.
+- Ask OMNIS, by voice or in chat, how a session went, talk over what to do next, and have it send the next prompt. It reads the whole prompt back and sends it only when you say "send it" or click.
+- With the vault add-on, each finished session adds a dated entry to that project's note.
+
+### ChatGPT
+
+With OpenAI's [Codex](https://github.com/openai/codex) tool installed and signed in with your ChatGPT account, the Model menu can switch a chat to ChatGPT and pick any model Codex offers you. ChatGPT only answers: Codex runs with its tools switched off, and it gets the question, the chat and files you attach, never OMNIS's tools or what it remembers. A chat that holds something personal stays with Claude.
 
 ### Connections
 
@@ -69,7 +94,7 @@ With the "Model on this Mac" add-on, OMNIS can answer with no internet, using a 
 - Python 3.11 or newer
 - [Claude Code](https://claude.com/claude-code), signed in with your own Claude plan. OMNIS answers through it.
 
-Optional, for add-ons: Ollama (the model on this Mac), Docker Desktop (web search for that model), `uv` (voice), `gh` (GitHub).
+Optional, for add-ons: Ollama (the model on this Mac, and finding memories by meaning), Docker Desktop (web search for that model), `uv` (voice), `gh` (GitHub), [Obsidian](https://obsidian.md) (the vault), Codex (ChatGPT).
 
 ## Set it up
 
@@ -92,7 +117,7 @@ open macos/build/OMNIS.app
 ## Your privacy
 
 - OMNIS has no analytics and reports nothing about how you use it.
-- Your questions, and what is read to answer them, go to Claude when Claude is answering. With the model on your Mac, they stay on your Mac.
+- Your questions, and what is read to answer them, go to Claude when Claude is answering. In a chat you switch to ChatGPT, the question, the chat and files you attach go to OpenAI. With the model on your Mac, they stay on your Mac.
 - The dashboard has a panel, **What leaves this Mac**, listing every way anything can leave and how often it did.
 - Secrets are kept in the macOS Keychain.
 

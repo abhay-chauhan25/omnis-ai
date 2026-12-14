@@ -52,7 +52,7 @@ import Testing
         let hello = try json(.hello(protocolVersion: 1))
         #expect(hello["type"] as? String == "hello")
         #expect(hello["protocol"] as? Int == 1)
-        #expect(BackendProtocol.version == 3)
+        #expect(BackendProtocol.version == 4)
 
         let ask = try json(.ask(id: "q1", text: "line one\nline \"two\" \u{1F600}"))
         #expect(ask["type"] as? String == "ask")
@@ -183,7 +183,7 @@ import Testing
     /// The backend inherits nothing Anthropic-related from the app's environment.
     @Test(.timeLimit(.minutes(1))) func theBackendInheritsNoAnthropicSettings() async throws {
         let script = #"""
-        echo '{"type":"hello","protocol":3,"service":"fake","version":"0"}'
+        echo '{"type":"hello","protocol":4,"service":"fake","version":"0"}'
         while read -r line; do
           case "$line" in
             *'"type":"ask"'*)
@@ -784,7 +784,7 @@ import Testing
     /// must refuse, whatever the request says.
     @Test func anythingOtherThanAWebSearchIsRefused() async throws {
         let script = #"""
-        echo '{"type":"hello","protocol":3,"service":"fake","version":"0"}'
+        echo '{"type":"hello","protocol":4,"service":"fake","version":"0"}'
         while read -r line; do
           case "$line" in
             *'"type":"ask"'*)
@@ -966,7 +966,7 @@ import Testing
         let reply = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         #expect(try ProtocolCodec.decode(reply.split(separator: 0x0A).first.map { Data($0) } ?? Data())
-            == .error(id: nil, code: "unsupported_version", message: "service speaks protocol 3"))
+            == .error(id: nil, code: "unsupported_version", message: "service speaks protocol 4"))
         #expect(process.terminationStatus == 2)
     }
 

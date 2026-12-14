@@ -7,7 +7,7 @@ import asyncio
 import signal
 import sys
 
-from .engine import DEFAULT_MODEL, LocalEngine
+from .engine import DEFAULT_EMBED_MODEL, DEFAULT_MODEL, LocalEngine
 from .handlers import mock_answer
 from .ollama import DEFAULT_PORT, OllamaClient
 from .service import Service
@@ -35,10 +35,12 @@ async def _serve(args: argparse.Namespace) -> int:
             light_model=args.light_model,
             moderate_model=args.moderate_model,
             keep_alive_seconds=int(args.keep_alive_seconds),
+            embed_model=args.embed_model,
         )
         handler = engine.answer
 
-    service = Service(reader, write, handler, idle_seconds=args.idle_seconds)
+    service = Service(reader, write, handler, idle_seconds=args.idle_seconds,
+                      embedder=engine.embed if engine is not None else None)
     # The app stops this process with a terminate signal; finish cleanly so the
     # model server we started is stopped too.
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -60,6 +62,8 @@ def main() -> int:
     parser.add_argument("--ollama-port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--light-model", default=DEFAULT_MODEL)
     parser.add_argument("--moderate-model", default=DEFAULT_MODEL)
+    parser.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL,
+                        help="the model that finds remembered things by meaning")
     parser.add_argument("--keep-alive-seconds", type=float, default=300.0,
                         help="how long an unused model stays in memory")
     args = parser.parse_args()

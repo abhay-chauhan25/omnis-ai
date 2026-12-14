@@ -82,6 +82,17 @@ SERVICE_TOOLS = [
           {"file": "Where inside the folder, with the file's name, like \"notes/plan.md\".", "text": "The whole text of the file."}),
     _tool("files_move", "Prepare moving or renaming a file inside the user's folder. The user must confirm. Never replaces a file.",
           {"from": "The file's path inside the folder now.", "to": "Its new path inside the folder."}),
+    _tool("vault_search", "Find notes in the user's Obsidian vault that have all of these words in their name or text. Gives each note's path "
+          "and one line of it.", {"words": "A word or a few words to look for."}),
+    _tool("vault_list", "List what is in the user's Obsidian vault, or a folder in it, with when each note last changed. Names only.",
+          {"folder": "A folder in the vault, like \"Projects\". Leave out for the top."}, []),
+    _tool("vault_read", "Read one note in the user's Obsidian vault.",
+          {"note": "The note's path from vault_search or vault_list, like \"Projects/Voyager.md\", or just its name when only one note has it."}),
+    _tool("vault_add", "Add text to the end of a note in the user's vault. Inbox (the default) and today's note take it at once; "
+          "any other note is prepared for the user to confirm. Nothing already in a note is changed.",
+          {"text": "The words to add.", "note": "Leave out for Inbox. \"today\" for today's note, or a note's path or name."}, ["text"]),
+    _tool("vault_create", "Prepare a new note in the user's vault. The user must confirm. Never replaces a note.",
+          {"note": "Where, with its name, like \"Projects/Voyager\" or \"Topics/Club fair\".", "text": "The whole text of the note, in Markdown."}),
     _tool("notes_search", "List the user's notes in the Notes app whose title or text mentions something. Each has an id like n2.",
           {"about": "Words to look for. Leave out for the newest notes."}, []),
     _tool("notes_read", "Read one of the user's notes.", {"note": "The note's id from notes_search, like n2."}),
@@ -121,6 +132,19 @@ SERVICE_TOOLS = [
           {"fact": "One short sentence about the user, in the third person. Never a password, code or key."}, ["fact"]),
     _tool("memory_forget", "Prepare forgetting one remembered thing. The user must confirm.",
           {"about": "A few words saying which remembered thing to forget."}, ["about"]),
+    _tool("memory_search", "Look through what OMNIS remembers about the user, and their notes on projects, people and topics, "
+          "by meaning. Use it when knowing more about the user, a project, a class or a person they mention would help, "
+          "and it is not already in what you were given. Reading only.",
+          {"query": "What to look for, in a few words, like \"how they like projects done\" or \"ART 1010\"."}, ["query"]),
+    _tool("project_sessions", "List the Claude Code sessions open in OMNIS's project mode, with whether each is working, "
+          "finished, or waiting for the user. Reading only.", {}, []),
+    _tool("project_status", "Read how one Claude Code session in project mode is doing: what it was last asked, its latest "
+          "steps and task list, files changed, and the whole of the last thing it said or what it is asking. Reading only.",
+          {"session": "The project's name or the session's title, as the user said it. Leave out for the one that changed last."}, []),
+    _tool("project_send", "Prepare sending the next prompt to a Claude Code session in project mode. The user hears or "
+          "reads it in full and must confirm; nothing is sent by you.",
+          {"session": "The project's name or the session's title. Leave out for the one that changed last.",
+           "prompt": "The prompt, exactly as agreed with the user."}, ["prompt"]),
     _tool("apps_open", "Open one of the user's saved apps or projects on their Mac, at once. Use it whenever the user wants an app or "
           "project opened, started, shown or brought up, however they word it. Try it before saying something cannot be opened.",
           {"name": "The app's or project's name, as the user said it."}),

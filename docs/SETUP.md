@@ -76,7 +76,10 @@ Choose **Shortcut Input**, never **Ask Each Time**: OMNIS cannot answer a questi
 - **Files.** On the dashboard, System panel, click **Choose folder**. OMNIS refuses the whole disk, your home folder and system folders.
 - **Chrome.** To let OMNIS read a page in Chrome: View, Developer, Allow JavaScript from Apple Events.
 - **Spotify.** Playing something by name needs a free Spotify developer app; OMNIS walks you through it when you first ask.
-- **Model on this Mac.** `ollama pull gemma4:12b`. For that model to search the web, Docker Desktop must be running. Claude searches by itself.
+- **Model on this Mac.** `ollama pull gemma4:12b`, and `ollama pull qwen3-embedding:0.6b` for finding memories by meaning (without it, memory matches words only). For that model to search the web, Docker Desktop must be running. Claude searches by itself.
+- **Obsidian vault.** On the dashboard, System panel, click **Choose vault** and pick your vault's folder. The first time, OMNIS adds Inbox, Daily, Projects, People, Topics and OMNIS folders, and moves what it remembers into `OMNIS/Memory.md`. Models can add to your notes but never write in the `OMNIS` folder.
+- **ChatGPT.** Install OpenAI's Codex tool, run `codex login` and sign in with your ChatGPT account. Then choose ChatGPT in the chat's Model menu, or type `/chatgpt on`. `/chatgpt <model>` picks a model by name.
+- **Project mode notifications.** The first time a session finishes or needs you, macOS asks whether OMNIS may show notifications.
 - **Connections.** The Connections page has its own instructions. Read [SECURITY.md](../SECURITY.md) first.
 
 ## 7. If something is wrong
